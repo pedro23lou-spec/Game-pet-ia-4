@@ -2,6 +2,7 @@ import type {
   ComputerActivity,
   FurnitureType,
   GardenPlot,
+  HouseTier,
   LeisureActivityKey,
   PetState,
   PlacedFurniture,
@@ -16,12 +17,13 @@ import { getEvolutionStage, getGenderMeta, getLocalPetLine } from '../services/p
 import { getScaledWorkReward, isBlockedByUtilityCut } from '../services/lifeSystems';
 import {
   findPath,
+  getIndoorWindowSpotsForTier,
   getRandomIndoorWalkablePoint,
   getRandomWalkablePoint,
   getZoneNameAt,
-  INDOOR_WINDOW_SPOTS,
   isBathFurniture,
   isPointBlocked,
+  isPointInRoom,
   WORK_GATE,
 } from './mapData';
 
@@ -55,12 +57,13 @@ export function startPetAffectionWalk(
   pet.activeComputerActivity = null;
   pet.affectionSeekCooldown = 85;
 
+  const houseTier: HouseTier = pet.houseTier ?? 0;
   const frontY = Math.min(885, pet.y + 52);
-  const goal: Vec2 = !isPointBlocked(pet.x, frontY, 18)
+  const goal: Vec2 = !isPointBlocked(pet.x, frontY, 18, houseTier)
     ? { x: pet.x, y: frontY }
-    : { x: 430, y: 710 };
+    : { x: 540, y: 660 };
 
-  pet.path = findPath(pet, goal);
+  pet.path = findPath(pet, goal, houseTier);
   pet.state = 'WALKING_TO_OBJECT';
   pet.isLookingAtScreen = true;
   const gm = getGenderMeta(pet.gender);
@@ -128,9 +131,9 @@ export function describePetMood(pet: PetState): string {
     return `reservad${gm.suffixAO} e analítico`;
   }
   if (pet.hunger < 35) return `${gm.hungryAdj} e dramático`;
+  if (pet.mentalEnergy < 30) return `entediad${gm.suffixAO} querendo diversão`;
   if (pet.health < 40) return `meio sedentário e abatid${gm.suffixAO}`;
   if (pet.energy < 30) return `sonolent${gm.suffixAO} e aconchegad${gm.suffixAO}`;
-  if (pet.mentalEnergy < 20) return `mentalmente cansad${gm.suffixAO}`;
   if (pet.inspiration > 75) return `super inspirad${gm.suffixAO} e criativo`;
   if (pet.boredom > 50) return `entediad${gm.suffixAO} procurando algo novo`;
   if (stage === 'parceirao') {
@@ -167,7 +170,7 @@ export function sendPetToWork(
   pet.workStartTime = startedAt;
   pet.workDurationMs = durationMs;
   pet.workEndTime = startedAt + durationMs;
-  pet.path = findPath(pet, { x: WORK_GATE.approachX, y: WORK_GATE.approachY });
+  pet.path = findPath(pet, { x: WORK_GATE.approachX, y: WORK_GATE.approachY }, pet.houseTier ?? 0);
   pet.state = 'WALKING_TO_OBJECT';
 
   let exploitedPenalty = 0;
@@ -210,7 +213,8 @@ export function sendPetToWork(
   pet.bubbleTimer = pet.bubbleText.length > 50 ? 5.8 : 4.2;
 
   pet.energy = Math.max(5, pet.energy - gig.energyCost);
-  pet.mentalEnergy = Math.max(5, pet.mentalEnergy - gig.mentalCost);
+  pet.mentalEnergy = Math.max(0, pet.mentalEnergy - gig.mentalCost);
+  pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 6);
   pet.health = Math.max(10, Math.min(100, pet.health + gig.healthDelta));
   pet.workCount += 1;
   addTraitWithBonus(pet, 'trabalhador', 8);
@@ -239,7 +243,7 @@ function findClosestFurniture(
   return best;
 }
 
-function getApproachPoint(item: PlacedFurniture): Vec2 {
+function getApproachPoint(item: PlacedFurniture, houseTier: HouseTier = 0): Vec2 {
   const candidates: Vec2[] =
     item.type === 'bed' ||
     item.type === 'bed_comfy' ||
@@ -260,7 +264,7 @@ function getApproachPoint(item: PlacedFurniture): Vec2 {
           ];
 
   for (const c of candidates) {
-    if (!isPointBlocked(c.x, c.y, 16)) {
+    if (!isPointBlocked(c.x, c.y, 16, houseTier)) {
       return c;
     }
   }
@@ -269,22 +273,24 @@ function getApproachPoint(item: PlacedFurniture): Vec2 {
 
 export function sendPetToBath(pet: PetState, bathItem: PlacedFurniture): void {
   if (pet.state === 'WORKING') return;
+  const houseTier: HouseTier = pet.houseTier ?? 0;
   pet.targetFurnitureId = bathItem.id;
   pet.targetPlotId = null;
   pet.activeComputerActivity = null;
   pet.interactionPauseTimer = 0;
-  pet.path = findPath(pet, getApproachPoint(bathItem));
+  pet.path = findPath(pet, getApproachPoint(bathItem, houseTier), houseTier);
   pet.state = 'WALKING_TO_OBJECT';
   setBubble(pet, 'Indo tomar um banho no banheiro!', 'thought', 2.8);
 }
 
 export function sendPetToPaint(pet: PetState, easelItem: PlacedFurniture): void {
   if (pet.state === 'WORKING') return;
+  const houseTier: HouseTier = pet.houseTier ?? 0;
   pet.targetFurnitureId = easelItem.id;
   pet.targetPlotId = null;
   pet.activeComputerActivity = null;
   pet.interactionPauseTimer = 0;
-  pet.path = findPath(pet, getApproachPoint(easelItem));
+  pet.path = findPath(pet, getApproachPoint(easelItem, houseTier), houseTier);
   pet.state = 'WALKING_TO_OBJECT';
   setBubble(pet, 'Oba! Indo pintar um quadro no cavalete!', 'speech', 3.2);
 }
@@ -344,14 +350,19 @@ function setBubble(
   pet: PetState,
   text: string,
   kind: 'speech' | 'thought' | 'icon' = 'speech',
-  duration = 3.6
+  duration = 4.6
 ): void {
   pet.bubbleText = text;
   pet.bubbleKind = kind;
-  pet.bubbleTimer =
-    text.length > 50
-      ? Math.max(duration, Math.min(7.0, 5.0 + (text.length - 50) * 0.03))
-      : duration;
+  if (kind === 'icon') {
+    pet.bubbleTimer = duration;
+    return;
+  }
+  const readableMin =
+    text.length > 48
+      ? Math.min(8.2, 5.6 + (text.length - 48) * 0.04)
+      : Math.max(4.6, duration);
+  pet.bubbleTimer = Math.max(duration, readableMin);
 }
 
 export function stepPetSimulation(
@@ -369,11 +380,14 @@ export function stepPetSimulation(
   callbacks: PetTickCallbacks,
   isRadialMenuOpen = false,
   utilitiesCut = false,
-  canAutonomousPaint = true
+  canAutonomousPaint = true,
+  roomComfortBonus = 0
 ): void {
   const dt = Math.min(dtReal * timeScale, 0.12);
   const nowMs = Date.now();
   const gm = getGenderMeta(pet.gender);
+  const houseTier: HouseTier = pet.houseTier ?? 0;
+  const comfortMult = 1 + Math.min(0.28, Math.max(0, roomComfortBonus) * 0.025);
 
   // Blinking
   pet.blinkTimer -= dtReal;
@@ -432,9 +446,10 @@ export function stepPetSimulation(
     pet.vx = 0;
     pet.vy = 0;
     // Gentle drain during multi-hour real shifts so 2h/4h/8h shifts don't zero needs while online
-    pet.hunger = Math.max(12, pet.hunger - 0.004 * stainlessFactor * dt);
-    pet.energy = Math.max(12, pet.energy - 0.0035 * dt);
-    pet.hygiene = Math.max(15, (pet.hygiene ?? 100) - 0.0025 * stainlessFactor * dt);
+    pet.hunger = Math.max(12, pet.hunger - 0.002 * stainlessFactor * dt);
+    pet.energy = Math.max(12, pet.energy - 0.0018 * dt);
+    pet.hygiene = Math.max(10, (pet.hygiene ?? 100) - 0.004 * stainlessFactor * dt);
+    pet.mentalEnergy = Math.max(8, pet.mentalEnergy - 0.006 * dt);
 
     if (!pet.workEndTime) {
       pet.workEndTime = nowMs + Math.max(1, pet.stateTimer) * 1000;
@@ -464,18 +479,31 @@ export function stepPetSimulation(
       pet.workEndTime = undefined;
       pet.workCooldown = 25;
       pet.stateTimer = 1.5;
-      setBubble(pet, `Voltei! Ganhei +${reward} moedas!`, 'speech', 3.8);
+      setBubble(pet, `Voltei! Ganhei +${reward} moedas!`, 'speech', 5.0);
       callbacks.onFinishWork(reward, label, xpReward);
     }
     return;
   }
 
-  // Need rates (Toque Cuidadoso reduces hunger and hygiene decay by 25%)
+  // Need rates: Fome -50% (0.3/s), Energia passiva -60% (0.19/s), Diversão decai suavemente
   if (pet.state !== 'EATING') {
-    pet.hunger = Math.max(0, pet.hunger - 0.6 * stainlessFactor * dt);
+    pet.hunger = Math.max(0, pet.hunger - 0.3 * stainlessFactor * dt);
   }
   if (pet.state !== 'SLEEPING') {
-    pet.energy = Math.max(0, pet.energy - 0.48 * dt);
+    pet.energy = Math.max(0, pet.energy - 0.19 * dt);
+  }
+  const hasLampInHouse = furniture.some((f) => f.type === 'nightstand_lamp');
+  const nearLampInHouse = hasLampInHouse
+    ? furniture.some((f) => f.type === 'nightstand_lamp' && Math.hypot(f.x - pet.x, f.y - pet.y) <= 185)
+    : false;
+  if (
+    pet.state !== 'SLEEPING' &&
+    pet.state !== 'BATHING' &&
+    pet.state !== 'PLAYING_BALL' &&
+    !(pet.state === 'BROWSING' && pet.activeComputerActivity !== 'research')
+  ) {
+    const funDecay = nearLampInHouse ? 0.15 : hasLampInHouse ? 0.2 : 0.25;
+    pet.mentalEnergy = Math.max(0, pet.mentalEnergy - funDecay * dt);
   }
   const hygieneDrain =
     pet.state === 'BATHING'
@@ -561,11 +589,9 @@ export function stepPetSimulation(
     const lamps = furniture.filter((f) => f.type === 'nightstand_lamp');
     const nearLamp = lamps.some((l) => Math.hypot(l.x - pet.x, l.y - pet.y) <= 185);
     const hasLamp = lamps.length > 0;
-    const lampMentalBonus = nearLamp ? 0.85 : hasLamp ? 0.28 : 0;
     const lampInspBonus = nearLamp ? 0.65 : hasLamp ? 0.22 : 0;
     pet.inspiration = Math.min(hasLamp ? 95 : 85, pet.inspiration + (0.4 + lampInspBonus) * dt);
-    pet.mentalEnergy = Math.min(100, pet.mentalEnergy + (0.45 + lampMentalBonus) * dt);
-    const zone = getZoneNameAt(pet.x, pet.y);
+    const zone = getZoneNameAt(pet.x, pet.y, houseTier);
     if (zone === 'Quintal') {
       pet.health = Math.min(100, pet.health + 0.2 * dt);
     } else {
@@ -647,7 +673,8 @@ export function stepPetSimulation(
       const isUltraBed = bedItem?.type === 'bed_comfy';
       const isComfyBed = bedItem?.type === 'bed';
       const isMat = bedItem?.type === 'mat';
-      const sleepRate = isUltraBed ? 28 : isComfyBed ? 14 : isMat ? 9.5 : 5.5;
+      const baseSleepRate = isUltraBed ? 28 : isComfyBed ? 14 : isMat ? 9.5 : 5.5;
+      const sleepRate = baseSleepRate * comfortMult;
       const hasLamp = furniture.some((f) => f.type === 'nightstand_lamp');
       if (!pet.sleepEndTime) {
         const targetEnergy = bedItem ? 98 : 48;
@@ -660,7 +687,10 @@ export function stepPetSimulation(
       pet.energy = Math.min(100, pet.energy + sleepRate * dt);
       pet.mentalEnergy = Math.min(
         100,
-        pet.mentalEnergy + ((isUltraBed ? 24 : isComfyBed ? 17 : isMat ? 10 : 5) + (hasLamp ? 2.5 : 0)) * dt
+        pet.mentalEnergy +
+          ((isUltraBed ? 24 : isComfyBed ? 17 : isMat ? 10 : 5) + (hasLamp ? 2.5 : 0)) *
+            comfortMult *
+            dt
       );
       if (hasLamp) {
         pet.inspiration = Math.min(100, pet.inspiration + 0.8 * dt);
@@ -687,12 +717,29 @@ export function stepPetSimulation(
       pet.isLookingAtScreen = false;
       pet.stateTimer -= dt;
       if (pet.stateTimer <= 0) {
+        const easelItem = furniture.find((f) => f.id === pet.targetFurnitureId);
+        const inStudioRoom = Boolean(
+          houseTier === 3 &&
+            easelItem &&
+            isPointInRoom(easelItem.x, easelItem.y, 'bedroom2', houseTier)
+        );
         pet.state = 'PAINTING';
         pet.stateTimer = 3.5;
         pet.boredom = 0;
         pet.mentalEnergy = Math.max(0, pet.mentalEnergy - 18);
+        if (inStudioRoom) {
+          pet.inspiration = Math.min(100, pet.inspiration + 6);
+          addTraitWithBonus(pet, 'artistico', 1);
+        }
         pet.pendingDiaryEntry = true;
-        setBubble(pet, 'Pintando minha nova obra...', 'thought', 5.0);
+        setBubble(
+          pet,
+          inStudioRoom
+            ? 'Foco total no meu ateliê (2º Quarto)! Pintando...'
+            : 'Pintando minha nova obra...',
+          'thought',
+          5.0
+        );
         callbacks.onStartPainting({ ...pet });
       }
       return;
@@ -718,10 +765,20 @@ export function stepPetSimulation(
       pet.isLookingAtScreen = false;
       pet.boredom = Math.max(0, pet.boredom - 14 * dt);
 
-      if (pet.activeComputerActivity === 'videos') {
-        pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 3.4 * dt);
-      } else if (pet.activeComputerActivity === 'gaming') {
-        pet.inspiration = Math.min(100, pet.inspiration + 4 * dt);
+      const activeItem = furniture.find((f) => f.id === pet.targetFurnitureId);
+      const inStudioRoom = Boolean(
+        houseTier === 3 &&
+          activeItem &&
+          activeItem.type === 'computer' &&
+          isPointInRoom(activeItem.x, activeItem.y, 'bedroom2', houseTier)
+      );
+      if (pet.activeComputerActivity === 'videos' || pet.activeComputerActivity === 'gaming') {
+        pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 5.2 * comfortMult * dt);
+        if (pet.activeComputerActivity === 'gaming' || inStudioRoom) {
+          pet.inspiration = Math.min(100, pet.inspiration + (inStudioRoom ? 6 : 4) * dt);
+        }
+      } else if (inStudioRoom) {
+        pet.inspiration = Math.min(100, pet.inspiration + 3.5 * dt);
       }
 
       pet.stateTimer -= dtReal;
@@ -736,12 +793,12 @@ export function stepPetSimulation(
         pet.computerCooldown = Math.max(pet.computerCooldown, 50);
         pet.stateTimer = 1.5;
         if (finishedAct === 'videos') {
-          setBubble(pet, 'Que vídeo relaxante!', 'speech', 2.8);
+          setBubble(pet, 'Que vídeo divertido! Deu uma animada boa!', 'speech', 4.6);
         } else if (finishedAct === 'gaming') {
           addTraitWithBonus(pet, 'nerd', 1.5);
-          setBubble(pet, 'Uhuul, bati meu recorde!', 'speech', 2.8);
+          setBubble(pet, 'Uhuul, bati meu recorde!', 'speech', 4.6);
         } else if (finishedAct === 'sus') {
-          setBubble(pet, 'Ninguém viu nada... hehehe', 'thought', 2.6);
+          setBubble(pet, 'Ninguém viu nada... hehehe', 'thought', 4.2);
         }
       }
       return;
@@ -758,7 +815,7 @@ export function stepPetSimulation(
         pet.diaryCooldown = Math.max(pet.diaryCooldown, 75);
         pet.pendingDiaryEntry = false;
         pet.stateTimer = 1.8;
-        setBubble(pet, 'Pronto... segredinho guardado.', 'thought', 2.8);
+        setBubble(pet, 'Pronto... segredinho guardado.', 'thought', 4.2);
       }
       return;
     }
@@ -769,6 +826,7 @@ export function stepPetSimulation(
       pet.isLookingAtScreen = false;
       pet.health = Math.min(100, pet.health + 4 * dt);
       pet.inspiration = Math.min(100, pet.inspiration + 5 * dt);
+      pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 6.5 * dt);
       pet.boredom = Math.max(0, pet.boredom - 12 * dt);
       pet.stateTimer -= dt;
       if (pet.stateTimer <= 0) {
@@ -776,7 +834,7 @@ export function stepPetSimulation(
         pet.targetFurnitureId = null;
         pet.ballCooldown = 22;
         pet.stateTimer = 1.5;
-        setBubble(pet, `Que partida boa! Tô cheio de saúde!`, 'speech', 2.8);
+        setBubble(pet, `Que partida boa! Tô cheio de saúde e energia!`, 'speech', 4.6);
       }
       return;
     }
@@ -791,19 +849,22 @@ export function stepPetSimulation(
           callbacks.onHarvestPlot(plot.id, plot.seed);
           if (plot.seed === 'golden') {
             pet.inspiration = Math.min(100, pet.inspiration + 12);
-            setBubble(pet, 'Uau!! Colhi um fruto dourado (+140 moedas)!', 'speech', 3.4);
+            pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 5);
+            setBubble(pet, 'Uau!! Colhi um fruto dourado (+140 moedas)!', 'speech', 4.8);
           } else if (plot.seed === 'sunflower') {
             pet.inspiration = Math.min(100, pet.inspiration + 20);
             pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 14);
-            setBubble(pet, 'Que girassol radiante!', 'speech', 3.0);
+            pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 4);
+            setBubble(pet, 'Que girassol radiante!', 'speech', 4.6);
           } else {
             const hungerGain = plot.seed === 'tomato' ? 35 : 30;
             const healthGain = plot.seed === 'tomato' ? 18 : 15;
             pet.hunger = Math.min(100, pet.hunger + hungerGain);
             pet.health = Math.min(100, pet.health + healthGain);
+            pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 5);
             callbacks.onPlayEatSound();
             callbacks.onFinishEating?.();
-            setBubble(pet, 'Fresquinho da horta! Delícia!', 'speech', 3.0);
+            setBubble(pet, 'Fresquinho da horta! Delícia!', 'speech', 4.6);
           }
         }
         pet.targetPlotId = null;
@@ -899,7 +960,7 @@ export function stepPetSimulation(
         if (anyFridge) {
           pet.isLookingAtScreen = false;
           pet.targetFurnitureId = anyFridge.id;
-          pet.path = findPath(pet, getApproachPoint(anyFridge));
+          pet.path = findPath(pet, getApproachPoint(anyFridge, houseTier), houseTier);
           pet.state = 'WALKING_TO_OBJECT';
           setBubble(pet, 'Não aguento mais... vou assaltar a geladeira!!', 'speech', 3.2);
           return;
@@ -1027,6 +1088,9 @@ export function stepPetSimulation(
           pet.stateTimer = 5.2;
           pet.boredom = Math.max(0, pet.boredom - 30);
 
+          const inStudioRoom = Boolean(
+            houseTier === 3 && isPointInRoom(target.x, target.y, 'bedroom2', houseTier)
+          );
           if (activity === 'gaming') {
             setBubble(pet, '🎮', 'icon', 5.2);
           } else if (activity === 'videos') {
@@ -1035,6 +1099,10 @@ export function stepPetSimulation(
             setBubble(pet, '👀', 'icon', 5.4);
           } else {
             pet.mentalEnergy = Math.max(0, pet.mentalEnergy - 12);
+            if (inStudioRoom) {
+              pet.inspiration = Math.min(100, pet.inspiration + 6);
+              addTraitWithBonus(pet, 'nerd', 1);
+            }
             setBubble(pet, '🔍', 'icon', 5.2);
             callbacks.onStartDiscovery({ ...pet });
           }
@@ -1113,7 +1181,7 @@ export function stepPetSimulation(
         const anyFridge = findClosestFurniture(pet, furniture, (f) => f.type === 'fridge');
         if (anyFridge) {
           pet.targetFurnitureId = anyFridge.id;
-          pet.path = findPath(pet, getApproachPoint(anyFridge));
+          pet.path = findPath(pet, getApproachPoint(anyFridge, houseTier), houseTier);
           pet.state = 'WALKING_TO_OBJECT';
           setBubble(pet, 'Fome 0%!! Vou assaltar a geladeira!', 'speech', 3.4);
           return;
@@ -1132,7 +1200,19 @@ export function stepPetSimulation(
 
       // Hungry (< 35%): never eats on its own — just asks player verbally
       if (pet.hunger < 35 && !pet.bubbleText && Math.random() < 0.025) {
-        setBubble(pet, getLocalPetLine(pet, 'hungry'), 'speech', 3.6);
+        setBubble(pet, getLocalPetLine(pet, 'hungry'), 'speech', 4.8);
+      }
+
+      // Bored (< 30% Diversão): complains verbally asking for fun
+      if (pet.mentalEnergy < 30 && !pet.bubbleText && Math.random() < 0.024) {
+        setBubble(
+          pet,
+          pet.initialTemperament === 'rabugento'
+            ? 'Tédio absoluto aqui... não tem nada legal pra fazer?!'
+            : 'Tô entediado... bora brincar, assistir TV ou dar um passeio no parque?',
+          'speech',
+          5.2
+        );
       }
 
       // Priority 3: Energy < 30% (prefers Cama Confortável > Cama Macia > Cama Simples)
@@ -1147,13 +1227,13 @@ export function stepPetSimulation(
         const sleepSpot = ultraBed ?? comfyBed ?? mat;
         if (sleepSpot) {
           pet.targetFurnitureId = sleepSpot.id;
-          pet.path = findPath(pet, getApproachPoint(sleepSpot));
+          pet.path = findPath(pet, getApproachPoint(sleepSpot, houseTier), houseTier);
           pet.state = 'WALKING_TO_OBJECT';
           setBubble(
             pet,
-            pet.mentalEnergy < 12 ? 'Cabecinha cansada... indo descansar.' : 'Que soninho... indo deitar.',
+            pet.mentalEnergy < 12 ? 'Sem energia pra nada... indo descansar.' : 'Que soninho... indo deitar.',
             'thought',
-            2.8
+            4.6
           );
           return;
         } else if (pet.energy < 16) {
@@ -1161,7 +1241,7 @@ export function stepPetSimulation(
           pet.targetFurnitureId = null;
           pet.path = [];
           pet.sleepEndTime = nowMs + ((48 - pet.energy) / 5.5) * 1000;
-          setBubble(pet, 'Queria uma cama macia... Zzz', 'thought', 3.4);
+          setBubble(pet, 'Queria uma cama macia... Zzz', 'thought', 4.6);
           return;
         }
       }
@@ -1177,7 +1257,7 @@ export function stepPetSimulation(
           findClosestFurniture(pet, furniture, (f) => f.type === 'shower_basic' && isUsableBath(f));
         if (bestBath) {
           pet.targetFurnitureId = bestBath.id;
-          pet.path = findPath(pet, getApproachPoint(bestBath));
+          pet.path = findPath(pet, getApproachPoint(bestBath, houseTier), houseTier);
           pet.state = 'WALKING_TO_OBJECT';
           setBubble(pet, 'Hora de tomar banho no banheiro!', 'thought', 2.8);
           return;
@@ -1214,7 +1294,7 @@ export function stepPetSimulation(
         pet.workEndTime = nowMs + 60 * 1000;
         pet.workCount += 1;
         pet.energy = Math.max(15, pet.energy - 12);
-        pet.path = findPath(pet, { x: WORK_GATE.approachX, y: WORK_GATE.approachY });
+        pet.path = findPath(pet, { x: WORK_GATE.approachX, y: WORK_GATE.approachY }, houseTier);
         pet.state = 'WALKING_TO_OBJECT';
         pushPetMemory(pet, 'Fui trabalhar sozinho porque as moedas estavam acabando!');
         setBubble(pet, 'Moedas acabando! Indo fazer um bico rápido!', 'speech', 3.2);
@@ -1233,7 +1313,7 @@ export function stepPetSimulation(
       );
       if (novelBath && (pet.hygiene ?? 100) < 92) {
         pet.targetFurnitureId = novelBath.id;
-        pet.path = findPath(pet, getApproachPoint(novelBath));
+        pet.path = findPath(pet, getApproachPoint(novelBath, houseTier), houseTier);
         pet.state = 'WALKING_TO_OBJECT';
         setBubble(pet, 'Novo item no banheiro! Vou testar!', 'speech', 2.8);
         return;
@@ -1248,7 +1328,7 @@ export function stepPetSimulation(
       );
       if (novelBed && pet.energy < 94) {
         pet.targetFurnitureId = novelBed.id;
-        pet.path = findPath(pet, getApproachPoint(novelBed));
+        pet.path = findPath(pet, getApproachPoint(novelBed, houseTier), houseTier);
         pet.state = 'WALKING_TO_OBJECT';
         setBubble(pet, 'Cama nova! Deixa eu testar!', 'speech', 2.8);
         return;
@@ -1446,27 +1526,28 @@ export function stepPetSimulation(
         if (chosen.plot) {
           recordActivityUse(pet, 'garden');
           pet.targetPlotId = chosen.plot.id;
-          pet.path = findPath(pet, { x: chosen.plot.x, y: chosen.plot.y + 38 });
+          pet.path = findPath(pet, { x: chosen.plot.x, y: chosen.plot.y + 38 }, houseTier);
           pet.state = 'WALKING_TO_OBJECT';
           setBubble(pet, chosen.thought, 'thought', 2.6);
           return;
         }
         if (chosen.item) {
           pet.targetFurnitureId = chosen.item.id;
-          pet.path = findPath(pet, getApproachPoint(chosen.item));
+          pet.path = findPath(pet, getApproachPoint(chosen.item, houseTier), houseTier);
           pet.state = 'WALKING_TO_OBJECT';
           setBubble(pet, chosen.thought, chosen.isNovel ? 'speech' : 'thought', 2.8);
           return;
         }
       }
 
+      const windowSpots = getIndoorWindowSpotsForTier(houseTier);
       // If raining and pet is outside in the yard, head back inside cozy house!
-      if (isRaining && getZoneNameAt(pet.x, pet.y) === 'Quintal' && pet.path.length === 0) {
+      if (isRaining && getZoneNameAt(pet.x, pet.y, houseTier) === 'Quintal' && pet.path.length === 0) {
         const indoorTarget =
           Math.random() < 0.45
-            ? INDOOR_WINDOW_SPOTS[Math.floor(Math.random() * INDOOR_WINDOW_SPOTS.length)]
-            : getRandomIndoorWalkablePoint();
-        pet.path = findPath(pet, indoorTarget);
+            ? windowSpots[Math.floor(Math.random() * windowSpots.length)]
+            : getRandomIndoorWalkablePoint(houseTier);
+        pet.path = findPath(pet, indoorTarget, houseTier);
         setBubble(pet, 'Chuva lá fora! Melhor ficar dentro de casa.', 'thought', 3.0);
         return;
       }
@@ -1478,15 +1559,17 @@ export function stepPetSimulation(
           pet.stateTimer = 1.6 + Math.random() * 2.4;
           if (!pet.bubbleText && Math.random() < 0.45) {
             if ((pet.hygiene ?? 100) < 25) {
-              setBubble(pet, getLocalPetLine(pet, 'dirty'), 'speech', 3.2);
+              setBubble(pet, getLocalPetLine(pet, 'dirty'), 'speech', 4.8);
             } else if (pet.grumpyTimer > 0 || pet.affinity < 26) {
-              setBubble(pet, getLocalPetLine(pet, 'grumpy_wander'), 'speech', 3.0);
+              setBubble(pet, getLocalPetLine(pet, 'grumpy_wander'), 'speech', 4.8);
+            } else if (pet.mentalEnergy < 30) {
+              setBubble(pet, 'Que tédio... queria brincar ou passear!', 'speech', 5.0);
             } else if (isRaining) {
               const rainThought =
                 WANDER_THOUGHTS_RAIN[Math.floor(Math.random() * WANDER_THOUGHTS_RAIN.length)];
-              setBubble(pet, rainThought, 'thought', 3.2);
+              setBubble(pet, rainThought, 'thought', 4.8);
             } else {
-              const zone = getZoneNameAt(pet.x, pet.y);
+              const zone = getZoneNameAt(pet.x, pet.y, houseTier);
               const pool =
                 timeOfDay === 'night'
                   ? [...WANDER_THOUGHTS_NIGHT, `Adoro ficar aqui no ${zone}.`]
@@ -1495,7 +1578,7 @@ export function stepPetSimulation(
                 pet,
                 pool[Math.floor(Math.random() * pool.length)],
                 'thought',
-                3.2
+                4.8
               );
             }
           }
@@ -1507,10 +1590,10 @@ export function stepPetSimulation(
         if (pet.stateTimer <= 0) {
           const dest = isRaining
             ? Math.random() < 0.4
-              ? INDOOR_WINDOW_SPOTS[Math.floor(Math.random() * INDOOR_WINDOW_SPOTS.length)]
-              : getRandomIndoorWalkablePoint()
-            : getRandomWalkablePoint();
-          pet.path = findPath(pet, dest);
+              ? windowSpots[Math.floor(Math.random() * windowSpots.length)]
+              : getRandomIndoorWalkablePoint(houseTier)
+            : getRandomWalkablePoint(houseTier);
+          pet.path = findPath(pet, dest, houseTier);
           pet.stateTimer = 2.0 + Math.random() * 2.5;
         }
       }

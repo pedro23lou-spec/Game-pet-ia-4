@@ -19,10 +19,13 @@ import {
   type QuickGigChargeState,
   type QuickGigHourlyCapState,
 } from '../services/quickGigCharges';
+import { WORK_CONTEXT_META, type CityWorkContext } from '../world/cityData';
 
 interface WorkGateModalProps {
   isOpen: boolean;
   onClose: () => void;
+  workContext?: CityWorkContext;
+  onChangeWorkContext?: (context: CityWorkContext) => void;
   petName: string;
   hunger: number;
   energy: number;
@@ -97,6 +100,8 @@ type WorkTab = 'all' | 'shifts' | 'quick';
 export const WorkGateModal: React.FC<WorkGateModalProps> = ({
   isOpen,
   onClose,
+  workContext = 'all',
+  onChangeWorkContext,
   petName,
   hunger,
   energy,
@@ -167,6 +172,21 @@ export const WorkGateModal: React.FC<WorkGateModalProps> = ({
 
   const showShiftsSection = activeTab === 'all' || activeTab === 'shifts';
   const showQuickSection = activeTab === 'all' || activeTab === 'quick';
+  const contextMeta = workContext !== 'all' ? WORK_CONTEXT_META[workContext] : null;
+  const orderedShifts = contextMeta
+    ? [...WORK_GIGS].sort((a, b) =>
+        a.id === contextMeta.recommendedShiftId ? -1 : b.id === contextMeta.recommendedShiftId ? 1 : 0
+      )
+    : WORK_GIGS;
+  const orderedQuickGigs = contextMeta
+    ? [...QUICK_GIG_ITEMS].sort((a, b) =>
+        a.id === contextMeta.recommendedQuickGigId
+          ? -1
+          : b.id === contextMeta.recommendedQuickGigId
+            ? 1
+            : 0
+      )
+    : QUICK_GIG_ITEMS;
 
   return (
     <div
@@ -184,7 +204,7 @@ export const WorkGateModal: React.FC<WorkGateModalProps> = ({
             <Briefcase className="w-5 h-5 text-amber-700" />
             <div>
               <h2 className="font-display font-bold text-lg text-[#2B2520]">
-                Carreira · Portão da Cidade
+                {contextMeta ? `${contextMeta.emoji} ${contextMeta.title}` : 'Carreira · Portão da Cidade'}
               </h2>
               <p className="text-xs text-[#6C6054] tabular-nums">
                 Turnos: {workCount} · Trabalhador {Math.round(traits.trabalhador)} · Preguiçoso{' '}
@@ -240,6 +260,26 @@ export const WorkGateModal: React.FC<WorkGateModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4 max-h-[72vh] overflow-y-auto">
+          {contextMeta && (
+            <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3 flex items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-amber-950">
+                  {contextMeta.emoji} Local selecionado: {contextMeta.title}
+                </p>
+                <p className="text-[11px] text-amber-900 mt-0.5">{contextMeta.subtitle}</p>
+              </div>
+              {onChangeWorkContext && (
+                <button
+                  type="button"
+                  onClick={() => onChangeWorkContext('all')}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-950 text-[11px] font-bold hover:bg-amber-100 cursor-pointer shrink-0"
+                >
+                  Ver Todas
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Career Level Progress Card */}
           <div className="bg-white border border-[#E5DDD0] rounded-2xl p-3.5 space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-xs">
@@ -360,17 +400,29 @@ export const WorkGateModal: React.FC<WorkGateModalProps> = ({
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {WORK_GIGS.map((gig) => {
+                  {orderedShifts.map((gig) => {
                     const scaledCoins = getScaledWorkReward(gig.rewardCoins, careerXp);
+                    const isLocalFeatured = contextMeta?.recommendedShiftId === gig.id;
                     return (
                       <div
                         key={gig.id}
-                        className="bg-[#FAF7F2] border border-[#E5DDD0] rounded-xl p-3.5 flex items-center justify-between gap-3"
+                        className={`border rounded-xl p-3.5 flex items-center justify-between gap-3 ${
+                          isLocalFeatured
+                            ? 'bg-amber-50/70 border-amber-300'
+                            : 'bg-[#FAF7F2] border-[#E5DDD0]'
+                        }`}
                       >
                         <div className="space-y-1">
-                          <h4 className="font-display font-bold text-sm text-[#2B2520]">
-                            {gig.title}
-                          </h4>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h4 className="font-display font-bold text-sm text-[#2B2520]">
+                              {gig.title}
+                            </h4>
+                            {isLocalFeatured && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-amber-600 text-white text-[10px] font-bold">
+                                Vaga do Local
+                              </span>
+                            )}
+                          </div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#6C6054] tabular-nums">
                             <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
                               <Coins className="w-3.5 h-3.5" />+{scaledCoins} moedas
@@ -383,7 +435,7 @@ export const WorkGateModal: React.FC<WorkGateModalProps> = ({
                               {gig.shiftHours}h reais
                             </span>
                             <span>-{gig.energyCost}% Energ.</span>
-                            <span>-{gig.mentalCost}% Mental</span>
+                            <span>-{gig.mentalCost}% Diversão</span>
                           </div>
                         </div>
                         <button
@@ -454,10 +506,11 @@ export const WorkGateModal: React.FC<WorkGateModalProps> = ({
               )}
 
               <div className="space-y-2">
-                {QUICK_GIG_ITEMS.map((item) => {
+                {orderedQuickGigs.map((item) => {
                   const lockedByPc = item.requiresComputer && !hasComputer;
                   const disabled =
                     isAlreadyWorking || noCharges || quickGigLowEnergy || lockedByPc;
+                  const isLocalGig = contextMeta?.recommendedQuickGigId === item.id;
 
                   return (
                     <div
@@ -465,7 +518,9 @@ export const WorkGateModal: React.FC<WorkGateModalProps> = ({
                       className={`rounded-xl p-3 border flex items-center justify-between gap-3 ${
                         lockedByPc
                           ? 'bg-[#F3ECE1]/80 border-[#DFD5C5] opacity-85'
-                          : 'bg-white border-amber-200'
+                          : isLocalGig
+                            ? 'bg-white border-amber-500 ring-1 ring-amber-300'
+                            : 'bg-white border-amber-200'
                       }`}
                     >
                       <div className="min-w-0 space-y-0.5">
@@ -476,6 +531,11 @@ export const WorkGateModal: React.FC<WorkGateModalProps> = ({
                           <h4 className="font-display font-bold text-xs sm:text-sm text-[#2B2520]">
                             {item.title}
                           </h4>
+                          {isLocalGig && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-600 text-white text-[10px] font-bold">
+                              Bico do Local
+                            </span>
+                          )}
                           {lockedByPc && (
                             <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-stone-200 text-stone-800 text-[10px] font-bold">
                               <Lock className="w-2.5 h-2.5" />

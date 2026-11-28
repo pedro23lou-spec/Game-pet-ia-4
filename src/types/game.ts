@@ -346,6 +346,8 @@ export interface PetState {
   lastUsedActivityType: LeisureActivityKey | null;
   consecutiveUseCount: number;
   satiationMap: Partial<Record<LeisureActivityKey, number>>;
+  /** House expansion tier (0=Kitnet, 1=1 Quarto, 2=Cozinha Separada, 3=2 Quartos) */
+  houseTier?: HouseTier;
 }
 
 export interface ArtworkEntry {
@@ -393,8 +395,48 @@ export interface WallRect {
   h: number;
 }
 
+export type HouseTier = 0 | 1 | 2 | 3;
+
+export type HouseRoomId = 'main' | 'kitchen' | 'bedroom1' | 'bedroom2' | 'bathroom';
+
+export type FloorStyleId =
+  | 'taco'
+  | 'porcelanato'
+  | 'marmore'
+  | 'xadrez'
+  | 'cimento'
+  | 'carpete';
+
+export interface RoomFloorConfig {
+  style: FloorStyleId;
+  color: string;
+}
+
+export type HouseFloorMap = Record<HouseRoomId, RoomFloorConfig>;
+
+export interface HouseTierInfo {
+  tier: HouseTier;
+  name: string;
+  shortName: string;
+  price: number;
+  description: string;
+  unlockedRooms: HouseRoomId[];
+  areaLabel: string;
+}
+
+export interface FloorStyleInfo {
+  id: FloorStyleId;
+  name: string;
+  price: number;
+  comfortBonus: number;
+  description: string;
+  defaultColor: string;
+  swatches: string[];
+}
+
 export interface ZoneArea {
   id: string;
+  roomId?: HouseRoomId;
   label: string;
   floor: 'wood-warm' | 'wood-cozy' | 'tile-kitchen' | 'tile-bathroom' | 'grass';
   x: number;

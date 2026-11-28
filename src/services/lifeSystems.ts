@@ -12,7 +12,7 @@ import type {
   PlacedFurniture,
 } from '../types/game';
 
-export const BILL_CYCLE_MS = 72 * 60 * 60 * 1000; // 3 dias reais
+export const BILL_CYCLE_MS = 48 * 60 * 60 * 1000; // 2 dias reais (48h)
 export const BILL_GRACE_MS = 24 * 60 * 60 * 1000; // 24h reais para pagar
 export const TECHNICIAN_REPAIR_COST = 80;
 export const TOOLKIT_SHOP_PRICE = 45;
@@ -44,7 +44,7 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '☕',
     price: 10,
     period: 'morning',
-    baseHunger: 14,
+    baseHunger: 40,
     baseHealth: 2,
     baseEnergy: 12,
     baseMental: 8,
@@ -57,7 +57,7 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🍞',
     price: 12,
     period: 'morning',
-    baseHunger: 26,
+    baseHunger: 46,
     baseHealth: 4,
     baseEnergy: 6,
     baseMental: 2,
@@ -70,7 +70,7 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🍓',
     price: 15,
     period: 'morning',
-    baseHunger: 24,
+    baseHunger: 44,
     baseHealth: 10,
     baseEnergy: 8,
     baseMental: 4,
@@ -83,12 +83,12 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🍛',
     price: 22,
     period: 'meal',
-    baseHunger: 42,
+    baseHunger: 60,
     baseHealth: 8,
     baseEnergy: 4,
     baseMental: 3,
-    bonusLabel: '+16 Fome e +10 Saúde (Almoço/Jantar)',
-    description: 'Refeição completa e caprichada para matar a fome.',
+    bonusLabel: '+10 Saúde e bônus de sabor (Almoço/Jantar)',
+    description: 'Refeição pronta e caprichada para matar a fome.',
   },
   {
     id: 'soup',
@@ -96,11 +96,11 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🍲',
     price: 18,
     period: 'meal',
-    baseHunger: 34,
+    baseHunger: 52,
     baseHealth: 12,
     baseEnergy: 4,
     baseMental: 6,
-    bonusLabel: '+14 Fome e +12 Saúde (Almoço/Jantar)',
+    bonusLabel: '+12 Saúde extra (Almoço/Jantar)',
     description: 'Quentinha e nutritiva para o almoço ou jantar.',
   },
   {
@@ -109,11 +109,11 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🐟',
     price: 25,
     period: 'meal',
-    baseHunger: 38,
+    baseHunger: 56,
     baseHealth: 14,
     baseEnergy: 5,
     baseMental: 6,
-    bonusLabel: '+15 Fome e +14 Saúde (Almoço/Jantar)',
+    bonusLabel: '+14 Saúde extra (Almoço/Jantar)',
     description: 'Rico em ômega, ótimo para saúde e saciedade.',
   },
   {
@@ -122,11 +122,11 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🍰',
     price: 16,
     period: 'snack',
-    baseHunger: 24,
+    baseHunger: 42,
     baseHealth: 0,
     baseEnergy: 6,
     baseMental: 10,
-    bonusLabel: '+10 Mental e +8 Inspiração (Lanche/Madrugada)',
+    bonusLabel: '+10 Diversão e +8 Inspiração (Lanche/Madrugada)',
     description: 'Doce aconchegante para tardes e madrugadas.',
   },
   {
@@ -135,11 +135,11 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🥪',
     price: 14,
     period: 'snack',
-    baseHunger: 28,
+    baseHunger: 48,
     baseHealth: 2,
     baseEnergy: 4,
     baseMental: 6,
-    bonusLabel: '+10 Fome e +8 Mental (Lanche/Madrugada)',
+    bonusLabel: '+8 Diversão e +6 Fome (Lanche/Madrugada)',
     description: 'Sanduíche prático para qualquer lanche ou madrugada.',
   },
   {
@@ -148,13 +148,13 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🐟',
     price: 0,
     period: 'meal',
-    baseHunger: 25,
+    baseHunger: 40,
     baseHealth: 5,
     baseEnergy: 2,
     baseMental: 0,
     baseInspiration: 0,
     isFishingDrop: true,
-    bonusLabel: 'Comum · Pescaria (+25% Fome)',
+    bonusLabel: 'Comum · Pescaria (+40% Fome)',
     description: 'Porção fresca pescada no lago. Também serve para receitas no Fogão!',
   },
   {
@@ -163,13 +163,13 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🐠',
     price: 0,
     period: 'meal',
-    baseHunger: 40,
+    baseHunger: 48,
     baseHealth: 10,
     baseEnergy: 3,
     baseMental: 2,
     baseInspiration: 0,
     isFishingDrop: true,
-    bonusLabel: 'Incomum · Pescaria (+40% Fome · +10% Saúde)',
+    bonusLabel: 'Incomum · Pescaria (+48% Fome · +10% Saúde)',
     description: 'Peixe saboroso e saudável pescado no lago!',
   },
   {
@@ -178,13 +178,13 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🍣',
     price: 0,
     period: 'meal',
-    baseHunger: 60,
+    baseHunger: 55,
     baseHealth: 10,
     baseEnergy: 4,
     baseMental: 15,
     baseInspiration: 4,
     isFishingDrop: true,
-    bonusLabel: 'Raro · Pescaria (+60% Fome · +15% Mental)',
+    bonusLabel: 'Raro · Pescaria (+55% Fome · +15% Diversão)',
     description: 'Corte nobre de salmão prateado pescado no lago!',
   },
   {
@@ -193,13 +193,13 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🐡',
     price: 0,
     period: 'meal',
-    baseHunger: 75,
+    baseHunger: 60,
     baseHealth: 12,
     baseEnergy: 5,
     baseMental: 12,
     baseInspiration: 15,
     isFishingDrop: true,
-    bonusLabel: 'Épico · Pescaria (+75% Fome · +15 Felicidade)',
+    bonusLabel: 'Épico · Pescaria (+60% Fome · +15 Felicidade)',
     description: 'Filé épico de Robalo Real que eleva a felicidade do pet!',
   },
   {
@@ -208,14 +208,14 @@ export const FOOD_ITEMS: FoodCatalogItem[] = [
     emoji: '🐉',
     price: 0,
     period: 'meal',
-    baseHunger: 100,
+    baseHunger: 60,
     baseHealth: 18,
     baseEnergy: 8,
     baseMental: 20,
     baseInspiration: 30,
     isFishingDrop: true,
-    bonusLabel: 'Lendário · Pescaria (100% Fome · +30 Felicidade)',
-    description: 'Iguaria lendária pescada no lago! Enche toda a fome e dá +30 Felicidade.',
+    bonusLabel: 'Lendário · Pescaria (+60% Fome · +30 Felicidade)',
+    description: 'Iguaria lendária pescada no lago! Dá +60% Fome e +30 Felicidade.',
   },
 ];
 
@@ -307,12 +307,13 @@ export function computeFoodEffects(
       energyGain += foodId === 'coffee' ? 15 : foodId === 'toast' ? 14 : 12;
       if (foodId === 'fruits') healthGain += 6;
     } else if (currentPeriod === 'meal') {
-      hungerGain += foodId === 'pf' ? 16 : foodId === 'roasted_fish' ? 15 : 14;
+      hungerGain = Math.min(60, hungerGain + (foodId === 'pf' ? 0 : 4));
       healthGain += foodId === 'roasted_fish' ? 14 : foodId === 'soup' ? 12 : 10;
+      mentalGain += 4;
     } else {
       mentalGain += foodId === 'cake' ? 10 : 8;
       if (foodId === 'cake') inspirationGain += 8;
-      if (foodId === 'snack') hungerGain += 10;
+      if (foodId === 'snack') hungerGain = Math.min(60, hungerGain + 6);
     }
   }
 

@@ -87,7 +87,7 @@ export const LakeActionModal: React.FC<LakeActionModalProps> = ({
                     🏊 Nadar no Lago
                   </h3>
                   <p className="text-xs text-[#6C6054] mt-0.5 leading-relaxed">
-                    Refresca e relaxa: +20% Higiene, +15% Mental, +15 Felicidade e +2 Afinidade.
+                    Refresca e diverte: +18% Diversão, +10% Saúde, +15 Felicidade e +2 Afinidade.
                   </p>
                 </div>
               </div>

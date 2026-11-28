@@ -53,7 +53,7 @@ export const MailboxModal: React.FC<MailboxModalProps> = ({
                 Correio · Contas da Casa
               </h2>
               <p className="text-xs text-[#6C6054]">
-                Ciclo real de 3 dias (72h) · Prazo de 24h
+                Ciclo real de 2 dias (48h) · Prazo de 24h
               </p>
             </div>
           </div>

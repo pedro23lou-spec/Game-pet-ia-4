@@ -259,7 +259,7 @@ export const FlappyPetModal: React.FC<FlappyPetModalProps> = ({
                 emoji="🕹️"
                 title="Flappy Pet no Fliperama"
                 howToPlay="Toque na tela ou aperte Espaço / Seta para Cima para fazer o pet bater as asas e controlar a altura."
-                howToWin="Desvie dos canos para marcar pontos — cada ponto rende moedas (até +20🪙), +10% Mental e +3 Afinidade!"
+                howToWin="Desvie dos canos para marcar pontos — cada ponto rende moedas (até +20🪙), +10% Diversão e +3 Afinidade!"
                 onStart={resetRound}
               />
             </div>
@@ -281,7 +281,7 @@ export const FlappyPetModal: React.FC<FlappyPetModalProps> = ({
                 Fim da partida! Pontuação: {score}
               </p>
               <p className="text-xs text-[#5C5044]">
-                Recompensa: <strong>+3 Afinidade</strong> · <strong>+10% Mental</strong> ·{' '}
+                Recompensa: <strong>+3 Afinidade</strong> · <strong>+10% Diversão</strong> ·{' '}
                 <strong>+{coinsEarned} moedas</strong>
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">

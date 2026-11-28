@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { PetAppearance } from '../types/game';
-import { drawPetCharacter } from '../world/canvasRenderer';
+import { drawPetCharacter, type PetMoodEmotion } from '../world/canvasRenderer';
 
 interface PetPortraitProps {
   appearance: PetAppearance;
@@ -9,6 +9,7 @@ interface PetPortraitProps {
   isSleeping?: boolean;
   isGrumpy?: boolean;
   isHappyEyes?: boolean;
+  moodEmotion?: PetMoodEmotion;
   className?: string;
 }
 
@@ -19,6 +20,7 @@ export const PetPortrait: React.FC<PetPortraitProps> = ({
   isSleeping = false,
   isGrumpy = false,
   isHappyEyes = false,
+  moodEmotion,
   className = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -58,6 +60,7 @@ export const PetPortrait: React.FC<PetPortraitProps> = ({
             isSleeping,
             isGrumpy,
             isHappyEyes,
+            moodEmotion,
             isBlinking: blink,
             isLookingAtScreen: true,
           });
@@ -73,7 +76,7 @@ export const PetPortrait: React.FC<PetPortraitProps> = ({
     return () => {
       if (animId) window.cancelAnimationFrame(animId);
     };
-  }, [appearance, size, scale, isSleeping, isGrumpy, isHappyEyes]);
+  }, [appearance, size, scale, isSleeping, isGrumpy, isHappyEyes, moodEmotion]);
 
   return (
     <canvas

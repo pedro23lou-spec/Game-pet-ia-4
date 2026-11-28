@@ -275,8 +275,8 @@ export const RECIPE_ITEMS: RecipeDefinition[] = [
     requiredCookingLevel: 1,
     energyCost: 12,
     ingredients: [{ kind: 'pantry', id: 'eggs_bread', qty: 1 }],
-    rewards: { hunger: 35, health: 2, mental: 0, inspiration: 0, affinity: 0 },
-    rewardSummary: '+35% Fome',
+    rewards: { hunger: 60, health: 4, mental: 6, inspiration: 2, affinity: 1 },
+    rewardSummary: '+60% Fome base · +6% Diversão (+4%/nv Culinária)',
     ingredientsSummary: '1x Ovos & Pão',
   },
   {
@@ -289,8 +289,8 @@ export const RECIPE_ITEMS: RecipeDefinition[] = [
     requiredCookingLevel: 2,
     energyCost: 14,
     ingredients: [{ kind: 'pantry', id: 'garden_veggie', qty: 1 }],
-    rewards: { hunger: 55, health: 15, mental: 0, inspiration: 0, affinity: 0 },
-    rewardSummary: '+55% Fome · +15% Saúde',
+    rewards: { hunger: 66, health: 15, mental: 8, inspiration: 4, affinity: 1 },
+    rewardSummary: '+66% Fome base · +15% Saúde · +8% Diversão (+4%/nv)',
     ingredientsSummary: '1x Legume da Horta',
   },
   {
@@ -303,8 +303,8 @@ export const RECIPE_ITEMS: RecipeDefinition[] = [
     requiredCookingLevel: 3,
     energyCost: 15,
     ingredients: [{ kind: 'fish', qty: 1 }],
-    rewards: { hunger: 70, health: 8, mental: 15, inspiration: 0, affinity: 2 },
-    rewardSummary: '+70% Fome · +15% Mental · +2 Afinidade',
+    rewards: { hunger: 72, health: 10, mental: 15, inspiration: 5, affinity: 2 },
+    rewardSummary: '+72% Fome base · +15% Diversão · +2 Afinidade (+4%/nv)',
     ingredientsSummary: '1x Porção de Peixe',
   },
   {
@@ -320,8 +320,8 @@ export const RECIPE_ITEMS: RecipeDefinition[] = [
       { kind: 'pantry', id: 'seasoning_noodles', qty: 1 },
       { kind: 'pantry', id: 'garden_veggie', qty: 1 },
     ],
-    rewards: { hunger: 85, health: 6, mental: 20, inspiration: 15, affinity: 0 },
-    rewardSummary: '+85% Fome · +20% Mental · +15 Felicidade',
+    rewards: { hunger: 76, health: 8, mental: 20, inspiration: 15, affinity: 2 },
+    rewardSummary: '+76% Fome base · +20% Diversão · +15 Felicidade (+4%/nv)',
     ingredientsSummary: '1x Tempero & Macarrão + 1x Legume da Horta',
   },
   {
@@ -338,11 +338,57 @@ export const RECIPE_ITEMS: RecipeDefinition[] = [
       { kind: 'fish', qty: 1 },
       { kind: 'pantry', id: 'garden_veggie', qty: 1 },
     ],
-    rewards: { hunger: 100, health: 15, mental: 35, inspiration: 30, affinity: 4 },
-    rewardSummary: '100% Fome · +35% Mental · +30 Felicidade · +4 Afinidade',
+    rewards: { hunger: 80, health: 15, mental: 35, inspiration: 30, affinity: 4 },
+    rewardSummary: '+80% Fome base (até 100%) · +35% Diversão · +30 Felicidade · +4 Afinidade',
     ingredientsSummary: '1x Kit Gourmet + 1x Porção de Peixe + 1x Legume da Horta',
   },
 ];
+
+export function computeCookedDishOutcome(params: {
+  recipe: RecipeDefinition;
+  cookingLevel: number;
+  excellent: boolean;
+  date?: Date;
+}): {
+  hungerGain: number;
+  healthGain: number;
+  mentalGain: number;
+  joyGain: number;
+  baseAffinity: number;
+  timeReaction: string;
+} {
+  const { recipe, cookingLevel, excellent, date = new Date() } = params;
+  const scale = excellent ? 1 : 0.72;
+  const levelBonus = Math.max(0, cookingLevel - 1) * 4 + (excellent ? 3 : 0);
+  const rawHunger = Math.round(recipe.rewards.hunger * scale) + levelBonus;
+  const hungerGain = Math.min(100, rawHunger);
+  const healthGain = Math.round((recipe.rewards.health ?? 0) * scale);
+  const mentalGain = Math.round((recipe.rewards.mental ?? 0) * scale) + (excellent ? 4 : 0);
+  const joyGain = Math.round((recipe.rewards.inspiration ?? 0) * scale);
+  const baseAffinity = excellent ? (recipe.rewards.affinity ?? 0) : 0;
+
+  const hour = date.getHours();
+  let timeReaction = '';
+  if (recipe.id === 'toast_eggs' && hour >= 6 && hour < 11) {
+    timeReaction = 'Perfeito para o café da manhã!';
+  } else if (
+    (recipe.id === 'veggie_soup' || recipe.id === 'grilled_fish' || recipe.id === 'yakisoba') &&
+    ((hour >= 11 && hour < 14) || (hour >= 18 && hour < 22))
+  ) {
+    timeReaction = 'Na hora certinha da refeição!';
+  } else if (hour >= 22 || hour < 5) {
+    timeReaction = 'Um rango caprichado da madrugada!';
+  }
+
+  return {
+    hungerGain,
+    healthGain,
+    mentalGain,
+    joyGain,
+    baseAffinity,
+    timeReaction,
+  };
+}
 
 export const RECIPE_CATALOG: Record<RecipeId, RecipeDefinition> = RECIPE_ITEMS.reduce(
   (acc, item) => {
@@ -390,10 +436,10 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'common',
     rarityLabel: 'Comum',
     sellPrice: 25,
-    description: 'Peixe tranquilo de água doce. Rende 2 porções frescas (+25% Fome cada).',
+    description: 'Peixe tranquilo de água doce. Rende 2 porções frescas (+40% Fome cada).',
     color: '#94A3B8',
     accentColor: '#CBD5E1',
-    hungerGain: 25,
+    hungerGain: 40,
     healthGain: 5,
     mentalGain: 0,
     inspirationGain: 0,
@@ -404,10 +450,10 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'uncommon',
     rarityLabel: 'Incomum',
     sellPrice: 60,
-    description: 'Colorido e nutritivo. Rende 2 porções (+40% Fome e +10% Saúde cada).',
+    description: 'Colorido e nutritivo. Rende 2 porções (+48% Fome e +10% Saúde cada).',
     color: '#F97316',
     accentColor: '#FED7AA',
-    hungerGain: 40,
+    hungerGain: 48,
     healthGain: 10,
     mentalGain: 2,
     inspirationGain: 0,
@@ -418,10 +464,10 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'rare',
     rarityLabel: 'Raro',
     sellPrice: 120,
-    description: 'Peixe nobre brilhante! Rende 2 porções (+60% Fome e +15% Mental cada).',
+    description: 'Peixe nobre brilhante! Rende 2 porções (+55% Fome e +15% Diversão cada).',
     color: '#38BDF8',
     accentColor: '#E0F2FE',
-    hungerGain: 60,
+    hungerGain: 55,
     healthGain: 10,
     mentalGain: 15,
     inspirationGain: 4,
@@ -432,10 +478,10 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'epic',
     rarityLabel: 'Épico',
     sellPrice: 190,
-    description: 'Grande e combativo! Rende 2 porções (+75% Fome e +15 Felicidade cada).',
+    description: 'Grande e combativo! Rende 2 porções (+60% Fome e +15 Felicidade cada).',
     color: '#A855F7',
     accentColor: '#F3E8FF',
-    hungerGain: 75,
+    hungerGain: 60,
     healthGain: 12,
     mentalGain: 12,
     inspirationGain: 15,
@@ -446,10 +492,10 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'legendary',
     rarityLabel: 'Lendário',
     sellPrice: 350,
-    description: 'Relíquia lendária do lago! Rende 2 porções (+100% Fome e +30 Felicidade cada).',
+    description: 'Relíquia lendária do lago! Rende 2 porções (+60% Fome e +30 Felicidade cada).',
     color: '#F59E0B',
     accentColor: '#FEF08A',
-    hungerGain: 100,
+    hungerGain: 60,
     healthGain: 18,
     mentalGain: 20,
     inspirationGain: 30,

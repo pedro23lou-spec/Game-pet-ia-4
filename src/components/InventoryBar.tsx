@@ -3,7 +3,6 @@ import {
   Bath,
   BatteryCharging,
   Brain,
-  Briefcase,
   CircleDot,
   Droplets,
   Gamepad2,
@@ -13,7 +12,6 @@ import {
   MessageCircle,
   Move,
   Palette,
-  ShoppingBag,
   Sofa,
   Sprout,
   Star,
@@ -45,6 +43,7 @@ import {
 } from '../services/lifeSystems';
 import type { ShopTab } from './ShopModal';
 import { PetPortrait } from './PetPortrait';
+import type { PetMoodEmotion } from '../world/canvasRenderer';
 
 interface InventoryBarProps {
   coins: number;
@@ -52,6 +51,7 @@ interface InventoryBarProps {
   petAppearance: PetAppearance;
   petState: PetState['state'];
   petAffinity: number;
+  petGrumpyTimer?: number;
   hunger: number;
   energy: number;
   hygiene: number;
@@ -100,7 +100,6 @@ interface InventoryBarProps {
   onClearSelection: () => void;
   onToggleChat: () => void;
   onOpenShop: (tab?: ShopTab) => void;
-  onOpenWorkGate: () => void;
   onToggleWishes: () => void;
   onOpenProfile: () => void;
   cameraFollowsPet: boolean;
@@ -114,6 +113,7 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
   petAppearance,
   petState,
   petAffinity,
+  petGrumpyTimer = 0,
   hunger,
   energy,
   hygiene,
@@ -162,7 +162,6 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
   onClearSelection,
   onToggleChat,
   onOpenShop,
-  onOpenWorkGate,
   onToggleWishes,
   onOpenProfile,
   cameraFollowsPet,
@@ -191,15 +190,61 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
   const healthPct = Math.round(health);
   const inspPct = Math.round(inspiration);
 
+  const moodEmotion: PetMoodEmotion =
+    petGrumpyTimer > 0 || petAffinity < 20 || hungerPct < 20
+      ? 'bravo'
+      : petAffinity < 40 || hygienePct < 25 || mentalPct < 30 || energyPct < 20
+        ? 'emburrado'
+        : petAffinity >= 75 &&
+            hungerPct >= 50 &&
+            energyPct >= 40 &&
+            hygienePct >= 40 &&
+            mentalPct >= 45
+          ? 'feliz'
+          : 'neutro';
+
   const isBuildActive = Boolean(buildMenuOpen || placingType || movingFurnitureId || activeSeedToPlant);
   const isWorking = petState === 'WORKING';
   const isSleeping = petState === 'SLEEPING';
 
   return (
     <div className="pointer-events-none fixed bottom-0 inset-x-0 z-20 px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:px-4 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))] flex flex-col items-center gap-2">
+      {/* Single HUD Speech Bubble (always positioned above contextual action bars, never overlapping buttons) */}
+      {hudBubble && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`pointer-events-none relative z-10 w-max min-w-[170px] max-w-[min(320px,88vw)] h-auto transition-all duration-300 ${
+            hudBubble.visible
+              ? 'opacity-100 translate-y-0'
+              : 'opacity-0 translate-y-1'
+          }`}
+        >
+          <div
+            className={`relative h-auto rounded-2xl px-3.5 py-2 border shadow-[0_10px_24px_rgba(32,24,16,0.22)] text-center ${
+              hudBubble.kind === 'thought'
+                ? 'bg-[#FFFDF9]/98 border-[#D6CBB8]'
+                : 'bg-[#FFFDF9] border-[#D6C3A5]'
+            }`}
+          >
+            <p className="text-xs sm:text-[13px] font-semibold text-[#2B2520] h-auto whitespace-normal break-words leading-snug">
+              {hudBubble.text}
+            </p>
+            <span
+              aria-hidden="true"
+              className={`absolute -bottom-[6px] left-1/2 -translate-x-1/2 w-3 h-3 rotate-45 border-r border-b ${
+                hudBubble.kind === 'thought'
+                  ? 'bg-[#FFFDF9]/98 border-[#D6CBB8]'
+                  : 'bg-[#FFFDF9] border-[#D6C3A5]'
+              }`}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Contextual: Seed Planting Bar */}
       {activeSeedToPlant && (
-        <div className="pointer-events-auto max-w-[calc(100vw-16px)] flex items-center gap-2.5 bg-[#2B2520]/95 text-[#FAF7F2] px-3.5 py-2 rounded-xl text-xs font-medium shadow-md">
+        <div className="pointer-events-auto relative z-20 max-w-[calc(100vw-16px)] flex items-center gap-2.5 bg-[#2B2520]/95 text-[#FAF7F2] px-3.5 py-2 rounded-xl text-xs font-medium shadow-md">
           <span className="truncate">
             Plantando <strong>{SEED_CATALOG[activeSeedToPlant].name}</strong> — clique em um
             canteiro no quintal
@@ -225,7 +270,7 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
           const yardOnly = editType ? isYardOnlyFurniture(editType) : false;
           const indoorOnly = editType ? isIndoorOnlyFurniture(editType) : false;
           return (
-            <div className="pointer-events-auto max-w-[calc(100vw-16px)] flex flex-wrap items-center justify-center gap-2 bg-[#2B2520]/95 text-[#FAF7F2] border border-white/10 px-3.5 py-2 rounded-2xl text-xs font-medium shadow-xl">
+            <div className="pointer-events-auto relative z-20 max-w-[calc(100vw-16px)] flex flex-wrap items-center justify-center gap-2 bg-[#2B2520]/95 text-[#FAF7F2] border border-white/10 px-3.5 py-2 rounded-2xl text-xs font-medium shadow-xl">
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-amber-200">{editName}</span>
                 <span aria-hidden="true" className="text-white/30">
@@ -278,7 +323,7 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
             utilitiesCut && isBlockedByUtilityCut(selectedFurniture.type);
 
           return (
-            <div className="pointer-events-auto max-w-[calc(100vw-16px)] flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 bg-[#FAF7F2]/96 backdrop-blur-md border border-[#DFD5C5] text-[#2B2520] px-3 py-2 rounded-2xl text-xs font-medium shadow-lg">
+            <div className="pointer-events-auto relative z-20 max-w-[calc(100vw-16px)] flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 bg-[#FAF7F2]/96 backdrop-blur-md border border-[#DFD5C5] text-[#2B2520] px-3 py-2 rounded-2xl text-xs font-medium shadow-lg">
               <span className="font-semibold">
                 {FURNITURE_CATALOG[selectedFurniture.type].name}
               </span>
@@ -374,7 +419,7 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
                   onClick={() => onWatchTv(selectedFurniture.id)}
                   className="px-2.5 py-1 rounded-lg bg-indigo-700 text-white hover:bg-indigo-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap font-semibold"
                 >
-                  {powerCutBlocked ? '🔌 Sem Luz/Água' : '📺 Assistir TV (+Mental)'}
+                  {powerCutBlocked ? '🔌 Sem Luz/Água' : '📺 Assistir TV (+Diversão)'}
                 </button>
               )}
 
@@ -528,7 +573,7 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
           ref={buildWrapRef}
           role="dialog"
           aria-label="Modo Construir"
-          className="pointer-events-auto max-w-[calc(100vw-16px)] bg-[#FAF7F2]/98 backdrop-blur-md border border-[#DFD5C5] rounded-2xl shadow-2xl p-2.5 space-y-2"
+          className="pointer-events-auto relative z-20 max-w-[calc(100vw-16px)] bg-[#FAF7F2]/98 backdrop-blur-md border border-[#DFD5C5] rounded-2xl shadow-2xl p-2.5 space-y-2"
         >
           <div className="flex items-center justify-between gap-4 px-1">
             <span className="text-xs font-bold text-[#2B2520]">Modo Construir &amp; Mobiliar</span>
@@ -541,7 +586,18 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setBuildMenuOpen(false);
+                onOpenShop('house_reform');
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-100/90 hover:bg-amber-200/80 text-amber-950 text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              <Hammer className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span>Ampliar &amp; Pisos</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -573,7 +629,7 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F3ECE1] hover:bg-[#E7DEC9] text-[#2B2520] text-xs font-semibold cursor-pointer whitespace-nowrap"
             >
               <Sprout className="w-3.5 h-3.5 text-lime-700 shrink-0" />
-              <span>Horta &amp; Jardim</span>
+              <span>Horta &amp; Pesca</span>
             </button>
             <button
               type="button"
@@ -586,6 +642,17 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
               <Gamepad2 className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
               <span>Lazer &amp; Jogos</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBuildMenuOpen(false);
+                onOpenShop('accessories');
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F3ECE1] hover:bg-[#E7DEC9] text-[#2B2520] text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Palette className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+              <span>Acessórios</span>
+            </button>
           </div>
           <p className="text-[10.5px] text-[#6C6054] px-1">
             Dica: clique em qualquer móvel no mapa para reposicionar na grade ou vender.
@@ -593,10 +660,10 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
         </div>
       )}
 
-      {/* Unified The Sims Bottom Panel: [3 Needs] [Front Portrait] [3 Needs] | [7 Icon+Label Actions] */}
+      {/* Unified The Sims Bottom Panel: [3 Needs] [Front Portrait] [3 Needs] | [5 Single-Row Actions] */}
       <nav
         aria-label="Painel principal do pet"
-        className="pointer-events-auto w-full max-w-[820px] bg-[#FAF7F2]/95 backdrop-blur-md border border-[#DFD5C5] shadow-[0_10px_32px_rgba(32,24,16,0.20)] rounded-2xl px-2.5 py-2 sm:px-3.5 sm:py-2 flex flex-col lg:flex-row items-center justify-between gap-2 lg:gap-3"
+        className="pointer-events-auto relative z-20 w-full max-w-[780px] bg-[#FAF7F2]/95 backdrop-blur-md border border-[#DFD5C5] shadow-[0_10px_32px_rgba(32,24,16,0.20)] rounded-2xl px-2.5 py-2 sm:px-3.5 sm:py-2 flex flex-col lg:flex-row items-center justify-between gap-2 lg:gap-3"
       >
         {/* Left/Center Sims Cluster: 3 Needs + Front Portrait + 3 Needs */}
         <div className="w-full lg:w-auto flex items-center justify-between lg:justify-center gap-2 sm:gap-2.5 shrink-0">
@@ -625,49 +692,21 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
             />
           </div>
 
-          {/* Central Front-Facing Pet Portrait + Compact Speech Bubble */}
+          {/* Central Front-Facing Pet Portrait */}
           <div className="relative shrink-0">
-            {hudBubble && (
-              <div
-                role="status"
-                aria-live="polite"
-                className={`pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2.5 z-30 w-max min-w-[150px] max-w-[min(280px,84vw)] h-auto transition-all duration-300 ${
-                  hudBubble.visible
-                    ? 'opacity-100 translate-y-0'
-                    : 'opacity-0 translate-y-1'
-                }`}
-              >
-                <div
-                  className={`relative h-auto rounded-xl px-3 py-2 border shadow-[0_8px_20px_rgba(32,24,16,0.22)] text-center ${
-                    hudBubble.kind === 'thought'
-                      ? 'bg-[#FFFDF9]/98 border-[#D6CBB8]'
-                      : 'bg-[#FFFDF9] border-[#D6C3A5]'
-                  }`}
-                >
-                  <p className="text-[11px] sm:text-xs font-semibold text-[#2B2520] h-auto whitespace-normal break-words leading-snug">
-                    {hudBubble.text}
-                  </p>
-                  <span
-                    aria-hidden="true"
-                    className={`absolute -bottom-[5px] left-1/2 -translate-x-1/2 w-2.5 h-2.5 rotate-45 border-r border-b ${
-                      hudBubble.kind === 'thought'
-                        ? 'bg-[#FFFDF9]/98 border-[#D6CBB8]'
-                        : 'bg-[#FFFDF9] border-[#D6C3A5]'
-                    }`}
-                  />
-                </div>
-              </div>
-            )}
-
             <button
               type="button"
               onClick={onCenterOnPet}
               title={`Focar câmera em ${petName}`}
               aria-label={`Retrato de ${petName}. Clique para focar a câmera no pet`}
               className={`group relative flex flex-col items-center justify-center w-[58px] h-[58px] sm:w-[64px] sm:h-[64px] rounded-2xl border transition-all cursor-pointer overflow-hidden active:scale-95 ${
-                !cameraFollowsPet
-                  ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-400/50 shadow-sm'
-                  : 'bg-[#EBF3E4] border-[#C9D6BE] hover:border-emerald-600 shadow-inner'
+                moodEmotion === 'bravo'
+                  ? 'bg-rose-50 border-rose-400 shadow-inner'
+                  : moodEmotion === 'emburrado'
+                    ? 'bg-amber-50 border-amber-400 shadow-inner'
+                    : !cameraFollowsPet
+                      ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-400/50 shadow-sm'
+                      : 'bg-[#EBF3E4] border-[#C9D6BE] hover:border-emerald-600 shadow-inner'
               }`}
             >
               <PetPortrait
@@ -675,11 +714,20 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
                 size={56}
                 scale={0.86}
                 isSleeping={isSleeping}
-                isGrumpy={petAffinity < 26}
-                isHappyEyes={petAffinity >= 75}
+                isGrumpy={moodEmotion === 'bravo' || moodEmotion === 'emburrado'}
+                isHappyEyes={moodEmotion === 'feliz'}
+                moodEmotion={moodEmotion}
               />
-              <span className="absolute inset-x-0 bottom-0 bg-[#2B2520]/80 text-[#FAF7F2] text-[9px] font-semibold px-1 py-0.5 truncate text-center leading-none">
-                {isWorking ? '💼 Fora' : isSleeping ? '💤 Zzz' : petName}
+              <span className="absolute inset-x-0 bottom-0 bg-[#2B2520]/82 text-[#FAF7F2] text-[9px] font-semibold px-1 py-0.5 truncate text-center leading-none">
+                {isWorking
+                  ? '💼 Fora'
+                  : isSleeping
+                    ? '💤 Zzz'
+                    : moodEmotion === 'bravo'
+                      ? '😠 Bravo'
+                      : mentalPct < 30
+                        ? '😑 Entediad'
+                        : petName}
               </span>
             </button>
           </div>
@@ -687,11 +735,11 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
           {/* Right 3 Needs */}
           <div className="flex-1 lg:w-[116px] flex flex-col gap-1 min-w-0">
             <CompactNeedBar
-              label="Mental"
+              label="Diversão"
               value={mentalPct}
               Icon={Brain}
-              barColor={mentalPct <= 15 ? 'bg-rose-500' : 'bg-teal-600'}
-              isWarning={mentalPct <= 15}
+              barColor={mentalPct < 30 ? 'bg-rose-500' : 'bg-teal-600'}
+              isWarning={mentalPct < 30}
             />
             <CompactNeedBar
               label="Saúde"
@@ -716,36 +764,8 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
           aria-hidden="true"
         />
 
-        {/* Right: 7 Action Buttons with Icon + Tiny Label Underneath */}
-        <div className="w-full lg:w-auto grid grid-cols-7 gap-1 sm:gap-1.5 shrink-0">
-          <DockActionButton
-            label="Conversar"
-            Icon={MessageCircle}
-            onClick={onToggleChat}
-            active={chatOpen}
-            badgeText={`⚡${socialBattery}`}
-            badgeTone={socialBattery <= 0 ? 'danger' : 'dark'}
-            title={`Conversar com ${petName} (Bateria Social: ${socialBattery}/${socialBatteryMax})`}
-          />
-
-          <DockActionButton
-            label="Loja"
-            Icon={ShoppingBag}
-            onClick={() => onOpenShop('food')}
-            tone="amber"
-            title="Abrir Loja (Alimentos, Receitas, Móveis e Acessórios)"
-          />
-
-          <DockActionButton
-            label="Trabalho"
-            Icon={Briefcase}
-            onClick={onOpenWorkGate}
-            active={isWorking}
-            badgeText={isWorking ? 'Ativo' : undefined}
-            badgeTone="amber"
-            title="Carreira, Bico Rápido e Turnos"
-          />
-
+        {/* Right: Single-row 5 Action Buttons centered on Conversar */}
+        <div className="w-full lg:w-auto grid grid-cols-5 gap-1.5 shrink-0">
           <DockActionButton
             label="Desejos"
             Icon={Star}
@@ -762,6 +782,17 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
             active={profileOpen}
             alertDot={hasUnreadGallery}
             title="Perfil, Habilidades, Traços e Galeria"
+          />
+
+          <DockActionButton
+            label="Conversar"
+            Icon={MessageCircle}
+            onClick={onToggleChat}
+            active={chatOpen}
+            tone={chatOpen ? 'default' : 'amber'}
+            badgeText={`⚡${socialBattery}`}
+            badgeTone={socialBattery <= 0 ? 'danger' : 'dark'}
+            title={`Conversar com ${petName} (Bateria Social: ${socialBattery}/${socialBatteryMax})`}
           />
 
           <DockActionButton

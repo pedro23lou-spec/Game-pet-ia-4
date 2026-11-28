@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArtGalleryModal } from './components/ArtGalleryModal';
 import { BasketballMinigameModal } from './components/BasketballMinigameModal';
 import { ChatDrawer } from './components/ChatDrawer';
+import { CityMapModal } from './components/CityMapModal';
 import { CollaborativeCanvasModal } from './components/CollaborativeCanvasModal';
 import { CompanionCreatorModal } from './components/CompanionCreatorModal';
 import { CookingMinigameModal } from './components/CookingMinigameModal';
@@ -13,6 +14,7 @@ import { FridgeModal } from './components/FridgeModal';
 import { InventoryBar } from './components/InventoryBar';
 import { LakeActionModal } from './components/LakeActionModal';
 import { MailboxModal } from './components/MailboxModal';
+import { ParkScene } from './components/ParkScene';
 import { PenaltyMinigameModal } from './components/PenaltyMinigameModal';
 import { PetProfileModal } from './components/PetProfileModal';
 import { PetRadialMenu } from './components/PetRadialMenu';
@@ -23,9 +25,12 @@ import { SimonGuitarModal } from './components/SimonGuitarModal';
 import { type SimTimeScale, TopHud } from './components/TopHud';
 import { WishesPanel } from './components/WishesPanel';
 import { computeEarlyAbandonPayout, WorkGateModal } from './components/WorkGateModal';
+import type { CityWorkContext } from './world/cityData';
+import type { PetMoodEmotion } from './world/canvasRenderer';
 import {
   applyHiddenFurnitureDamage,
   applyRealTimeHappinessDecay,
+  CAREER_LEVELS,
   computeFoodEffects,
   createInitialHouseBillState,
   DEFAULT_FRIDGE_INVENTORY,
@@ -50,6 +55,7 @@ import {
 } from './services/lifeSystems';
 import {
   addSkillXp,
+  computeCookedDishOutcome,
   consumeRecipeIngredients,
   createDefaultPetSkills,
   DEFAULT_KNOWN_RECIPES,
@@ -77,12 +83,16 @@ import type {
   EarType,
   FaceFeature,
   FishSpecies,
+  FloorStyleId,
   FoodItemId,
   FridgeInventory,
   FurnitureType,
   GardenPlot,
   HappinessRewardId,
   HouseBillState,
+  HouseFloorMap,
+  HouseRoomId,
+  HouseTier,
   IngredientId,
   InitialTemperament,
   PantryInventory,
@@ -94,6 +104,7 @@ import type {
   PlacedFurniture,
   QuickGigId,
   RecipeId,
+  RoomFloorConfig,
   SeedType,
   SkillKey,
   TimeOfDay,
@@ -156,24 +167,36 @@ import {
   canPlaceFurniture,
   DEFAULT_APPEARANCE,
   DEFAULT_FURNITURE,
-  DEFAULT_GARDEN_PLOTS,
+  DEFAULT_ROOM_FLOORS,
   findFirstValidGridSpot,
   findPath,
+  FLOOR_STYLE_CATALOG,
   FURNITURE_CATALOG,
+  GARDEN_PLOT_TEMPLATES,
   getFurnitureSellPrice,
+  getHouseIndoorPots,
+  getMaxHouseTierForLevel,
   getRandomIndoorWalkablePoint,
+  getRoomComfortBonus,
   getTimeOfDayFromClock,
+  HOUSE_TIER_REQUIRED_LEVEL,
+  HOUSE_TIERS,
   isBathFurniture,
   isIndoorOnlyFurniture,
   isModularKitchenFurniture,
   isNaturalYardDecor,
   isPetSeeingFurniture,
   isPointBlocked,
+  isPointInRoom,
   isRugFurniture,
   isStoveFurniture,
   isYardOnlyFurniture,
+  relocateOutOfBoundsFurniture,
+  ROOM_LABELS_BY_TIER,
   SEED_CATALOG,
   snapToGridCenter,
+  sortFurnitureLayers,
+  syncGardenPlotsForHouseTier,
   WORK_GATE,
   WORK_GIGS,
   WORLD_HEIGHT,
@@ -229,6 +252,10 @@ const STORAGE_KEYS = {
   HAS_GARDENING_KIT: 'cantinho_pet_has_gardening_kit_v1',
   HAS_FISHING_KIT: 'cantinho_pet_has_fishing_kit_v1',
   STARTER_SEEDS: 'cantinho_pet_starter_seeds_v1',
+  HOUSE_TIER: 'cantinho_pet_house_tier_v1',
+  ROOM_FLOORS: 'cantinho_pet_room_floors_v1',
+  KITNET_RELOCATED_V1: 'cantinho_pet_kitnet_relocated_v1',
+  KITNET_LAYOUT_V4_FIXED: 'cantinho_pet_kitnet_layout_v4_fixed',
   LEGACY_LAST_PET: 'lastPetTime',
   LEGACY_LAST_PRAISE: 'lastPraiseTime',
   LEGACY_LAST_SOCCER: 'lastSoccerTime',
@@ -330,8 +357,9 @@ function createDefaultPet(
     gender: overrides?.gender ?? 'masculino',
     initialTemperament: overrides?.initialTemperament ?? 'fofinho',
     appearance: overrides?.appearance ? { ...overrides.appearance } : { ...DEFAULT_APPEARANCE },
-    x: 410,
-    y: 675,
+    x: 540,
+    y: 620,
+    houseTier: 0,
     vx: 0,
     vy: 0,
     lookX: 1,
@@ -472,18 +500,77 @@ function sanitizeStoredAppearance(raw: unknown): PetAppearance {
   };
 }
 
+const VALID_FLOOR_STYLES = new Set<FloorStyleId>([
+  'taco',
+  'porcelanato',
+  'marmore',
+  'xadrez',
+  'cimento',
+  'carpete',
+]);
+
+function normalizeHouseTier(raw: unknown): HouseTier {
+  if (raw === 1 || raw === 2 || raw === 3) return raw;
+  return 0;
+}
+
+function loadStoredHouseTier(petTierHint?: unknown): HouseTier {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.HOUSE_TIER);
+    if (raw !== null) {
+      return normalizeHouseTier(Number(JSON.parse(raw)));
+    }
+  } catch {
+    // Ignore storage issues
+  }
+  return normalizeHouseTier(petTierHint);
+}
+
+function loadStoredRoomFloors(): HouseFloorMap {
+  const base: HouseFloorMap = {
+    main: { ...DEFAULT_ROOM_FLOORS.main },
+    kitchen: { ...DEFAULT_ROOM_FLOORS.kitchen },
+    bedroom1: { ...DEFAULT_ROOM_FLOORS.bedroom1 },
+    bedroom2: { ...DEFAULT_ROOM_FLOORS.bedroom2 },
+    bathroom: { ...DEFAULT_ROOM_FLOORS.bathroom },
+  };
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.ROOM_FLOORS);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<Record<HouseRoomId, Partial<RoomFloorConfig>>>;
+    if (!parsed || typeof parsed !== 'object') return base;
+    for (const roomId of ['main', 'kitchen', 'bedroom1', 'bedroom2', 'bathroom'] as HouseRoomId[]) {
+      const item = parsed[roomId];
+      if (!item || typeof item !== 'object') continue;
+      const style =
+        typeof item.style === 'string' && VALID_FLOOR_STYLES.has(item.style as FloorStyleId)
+          ? (item.style as FloorStyleId)
+          : base[roomId].style;
+      const color =
+        typeof item.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color)
+          ? item.color
+          : base[roomId].color;
+      base[roomId] = { style, color };
+    }
+  } catch {
+    // Ignore storage issues
+  }
+  return base;
+}
+
 function loadStoredPet(): PetState {
   const fallback = createDefaultPet();
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.PET);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PetState>;
+    const houseTier = loadStoredHouseTier(parsed.houseTier);
     const x =
-      typeof parsed.x === 'number' && !isPointBlocked(parsed.x, parsed.y ?? fallback.y, 18)
+      typeof parsed.x === 'number' && !isPointBlocked(parsed.x, parsed.y ?? fallback.y, 18, houseTier)
         ? parsed.x
         : fallback.x;
     const y =
-      typeof parsed.y === 'number' && !isPointBlocked(x, parsed.y, 18)
+      typeof parsed.y === 'number' && !isPointBlocked(x, parsed.y, 18, houseTier)
         ? parsed.y
         : fallback.y;
 
@@ -619,6 +706,7 @@ function loadStoredPet(): PetState {
       recentEvents: Array.isArray(parsed.recentEvents)
         ? parsed.recentEvents.filter((s): s is string => typeof s === 'string').slice(0, 8)
         : [],
+      houseTier,
       lastActiveAt:
         typeof parsed.lastActiveAt === 'number' && Number.isFinite(parsed.lastActiveAt)
           ? parsed.lastActiveAt
@@ -698,13 +786,10 @@ function loadStoredDirtyDishes(): number {
   }
 }
 
-function loadStoredGardenPlots(): GardenPlot[] {
-  const stored = loadStoredArray<GardenPlot>(STORAGE_KEYS.GARDEN, DEFAULT_GARDEN_PLOTS);
-  if (stored.length !== DEFAULT_GARDEN_PLOTS.length) {
-    return DEFAULT_GARDEN_PLOTS.map((p) => ({ ...p }));
-  }
-  return DEFAULT_GARDEN_PLOTS.map((base, idx) => {
-    const item = stored[idx];
+function loadStoredGardenPlots(houseTier: HouseTier): GardenPlot[] {
+  const stored = loadStoredArray<GardenPlot>(STORAGE_KEYS.GARDEN, GARDEN_PLOT_TEMPLATES);
+  const sanitized = GARDEN_PLOT_TEMPLATES.map((base, idx) => {
+    const item = stored.find((s) => s && s.id === base.id) ?? stored[idx];
     if (!item || typeof item !== 'object') return { ...base };
     const validSeed =
       item.seed === 'carrot' ||
@@ -735,6 +820,7 @@ function loadStoredGardenPlots(): GardenPlot[] {
       growthEndTime,
     };
   });
+  return syncGardenPlotsForHouseTier(houseTier, sanitized);
 }
 
 function loadStoredFridgeInventory(): FridgeInventory {
@@ -887,9 +973,10 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const petRef = useRef<PetState>(loadStoredPet());
+  const initialHouseTier: HouseTier = petRef.current.houseTier ?? loadStoredHouseTier();
   const furnitureRef = useRef<PlacedFurniture[]>(
     (() => {
-      const loaded = loadStoredArray<PlacedFurniture>(
+      let loaded = loadStoredArray<PlacedFurniture>(
         STORAGE_KEYS.FURNITURE,
         DEFAULT_FURNITURE
       ).filter(
@@ -916,10 +1003,11 @@ export default function App() {
                 FURNITURE_CATALOG[starter.type].radius,
                 loaded,
                 undefined,
-                starter.type
+                starter.type,
+                initialHouseTier
               )
                 ? { x: starter.x, y: starter.y }
-                : findFirstValidGridSpot(starter.type, loaded, { x: starter.x, y: starter.y });
+                : findFirstValidGridSpot(starter.type, loaded, { x: starter.x, y: starter.y }, initialHouseTier);
               loaded.push({ ...starter, x: spot.x, y: spot.y });
             }
           }
@@ -937,7 +1025,8 @@ export default function App() {
                 FURNITURE_CATALOG[decor.type].radius,
                 loaded,
                 undefined,
-                decor.type
+                decor.type,
+                initialHouseTier
               )
             ) {
               loaded.push({ ...decor });
@@ -958,37 +1047,70 @@ export default function App() {
                 FURNITURE_CATALOG[starter.type].radius,
                 loaded,
                 undefined,
-                starter.type
+                starter.type,
+                initialHouseTier
               )
                 ? { x: starter.x, y: starter.y }
-                : findFirstValidGridSpot(starter.type, loaded, { x: starter.x, y: starter.y });
+                : findFirstValidGridSpot(starter.type, loaded, { x: starter.x, y: starter.y }, initialHouseTier);
               loaded.push({ ...starter, x: spot.x, y: spot.y });
             }
           }
           localStorage.setItem(STORAGE_KEYS.KITCHEN_RUGS_V3_MIGRATED, '1');
         }
+        if (localStorage.getItem(STORAGE_KEYS.KITNET_RELOCATED_V1) !== '1') {
+          loaded = relocateOutOfBoundsFurniture(loaded, initialHouseTier);
+          localStorage.setItem(STORAGE_KEYS.KITNET_RELOCATED_V1, '1');
+        }
+        if (localStorage.getItem(STORAGE_KEYS.KITNET_LAYOUT_V4_FIXED) !== '1') {
+          if (initialHouseTier === 0) {
+            const starterById = new Map(DEFAULT_FURNITURE.map((d) => [d.id, d]));
+            loaded = loaded.map((item) => {
+              const clean = starterById.get(item.id);
+              if (clean && item.id.startsWith('starter-')) {
+                return { ...item, x: clean.x, y: clean.y, rotation: clean.rotation ?? 0 };
+              }
+              return item;
+            });
+          }
+          localStorage.setItem(STORAGE_KEYS.KITNET_LAYOUT_V4_FIXED, '1');
+        }
+        const initialPots = getHouseIndoorPots(initialHouseTier);
+        const hasPotOverlap = loaded.some(
+          (item) =>
+            !isRugFurniture(item.type) &&
+            initialPots.some(
+              (pot) =>
+                Math.hypot(item.x - pot.x, item.y - pot.y) <
+                FURNITURE_CATALOG[item.type].radius + 28
+            )
+        );
+        if (hasPotOverlap) {
+          loaded = relocateOutOfBoundsFurniture(loaded, initialHouseTier);
+        }
       } catch {
         // Ignore storage errors
       }
-      return loaded.map((item) => {
-        const legacyWear =
-          typeof item.wearCount === 'number' && item.wearCount >= 0 ? item.wearCount : 0;
-        const damage =
-          typeof item.damage === 'number' && item.damage >= 0
-            ? Math.min(100, item.damage)
-            : item.isBroken
-              ? 100
-              : Math.min(95, legacyWear * 12);
-        return {
-          ...item,
-          damage,
-          wearCount: damage,
-          isBroken: Boolean(item.isBroken || damage >= 100),
-        };
-      });
+      return sortFurnitureLayers(
+        loaded.map((item) => {
+          const legacyWear =
+            typeof item.wearCount === 'number' && item.wearCount >= 0 ? item.wearCount : 0;
+          const damage =
+            typeof item.damage === 'number' && item.damage >= 0
+              ? Math.min(100, item.damage)
+              : item.isBroken
+                ? 100
+                : Math.min(95, legacyWear * 12);
+          return {
+            ...item,
+            damage,
+            wearCount: damage,
+            isBroken: Boolean(item.isBroken || damage >= 100),
+          };
+        })
+      );
     })()
   );
-  const gardenPlotsRef = useRef<GardenPlot[]>(loadStoredGardenPlots());
+  const gardenPlotsRef = useRef<GardenPlot[]>(loadStoredGardenPlots(initialHouseTier));
   const cameraRef = useRef<{ x: number; y: number; zoom: number; follow: boolean }>({
     x: petRef.current.x,
     y: petRef.current.y,
@@ -1095,6 +1217,7 @@ export default function App() {
     activeWorkReward: petRef.current.activeWorkReward,
     activeWorkXp: petRef.current.activeWorkXp,
     activeWorkLabel: petRef.current.activeWorkLabel,
+    grumpyTimer: petRef.current.grumpyTimer,
   });
 
   const [petCooldownEndTime, setPetCooldownEndTime] = useState<number>(() =>
@@ -1155,6 +1278,11 @@ export default function App() {
     readQuickGigHourlyCap()
   );
   const [activeQuickGigId, setActiveQuickGigId] = useState<QuickGigId>('express_sort');
+  const indoorPotCooldownRef = useRef<Record<string, number>>({});
+  const secretFenceClicksRef = useRef<{ count: number; lastClickAt: number }>({
+    count: 0,
+    lastClickAt: 0,
+  });
   const freeWillStreakRef = useRef<number>(
     (() => {
       try {
@@ -1249,6 +1377,14 @@ export default function App() {
   const dailyWishesRef = useRef<DailyWish[]>(dailyWishes);
   dailyWishesRef.current = dailyWishes;
 
+  const [houseTier, setHouseTier] = useState<HouseTier>(() => initialHouseTier);
+  const houseTierRef = useRef<HouseTier>(houseTier);
+  houseTierRef.current = houseTier;
+
+  const [roomFloors, setRoomFloors] = useState<HouseFloorMap>(() => loadStoredRoomFloors());
+  const roomFloorsRef = useRef<HouseFloorMap>(roomFloors);
+  roomFloorsRef.current = roomFloors;
+
   const [furniture, setFurniture] = useState<PlacedFurniture[]>(() => {
     const totalFood = getTotalFridgeItems(fridgeInventoryRef.current);
     const synced = furnitureRef.current.map((item) =>
@@ -1293,6 +1429,10 @@ export default function App() {
   } | null>(null);
   const promotionBannerTimerRef = useRef<number | null>(null);
   const [workGateOpen, setWorkGateOpen] = useState(false);
+  const [workContext, setWorkContext] = useState<CityWorkContext>('all');
+  const [cityMapOpen, setCityMapOpen] = useState(false);
+  const [gateChoiceOpen, setGateChoiceOpen] = useState(false);
+  const [activeScene, setActiveScene] = useState<'home' | 'park'>('home');
   const [quickGigOpen, setQuickGigOpen] = useState(false);
   const [wishesOpen, setWishesOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -1312,6 +1452,7 @@ export default function App() {
   const [collabOpen, setCollabOpen] = useState(false);
   const [collabSubmitting, setCollabSubmitting] = useState(false);
   const [collabError, setCollabError] = useState<string | null>(null);
+  const [debugModalOpen, setDebugModalOpen] = useState(false);
   const [hudBubble, setHudBubble] = useState<{
     text: string;
     kind: 'speech' | 'thought';
@@ -1383,8 +1524,8 @@ export default function App() {
       }
       const fadeMs =
         clean.length > 50
-          ? Math.min(7000, 5000 + Math.round((clean.length - 50) * 35))
-          : 4600;
+          ? Math.min(8200, 6200 + Math.round((clean.length - 50) * 40))
+          : 5400;
       setHudBubble({ text: clean, kind, visible: true });
       hudBubbleTimersRef.current.fade = window.setTimeout(() => {
         setHudBubble((prev) => (prev ? { ...prev, visible: false } : null));
@@ -1579,6 +1720,22 @@ export default function App() {
       // Ignore quota errors
     }
   }, [dailyWishes]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.HOUSE_TIER, JSON.stringify(houseTier));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [houseTier]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.ROOM_FLOORS, JSON.stringify(roomFloors));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [roomFloors]);
 
   // Unlock Web Audio API on first gesture and pause inactivity affinity decay while player is active
   useEffect(() => {
@@ -1826,9 +1983,26 @@ export default function App() {
     [addFloatingNotice]
   );
 
-  const rollFreeWillAcceptance = useCallback((): boolean => {
+  const rollFreeWillAcceptance = useCallback((isChore = false): boolean => {
     const streak = freeWillStreakRef.current;
-    const chance = streak >= 2 ? 1.0 : streak === 1 ? 0.8 : 0.5;
+    const isBored = petRef.current.mentalEnergy < 30;
+    const chance = isBored
+      ? isChore
+        ? streak >= 2
+          ? 0.85
+          : streak === 1
+            ? 0.55
+            : 0.25
+        : streak >= 2
+          ? 1.0
+          : streak === 1
+            ? 0.65
+            : 0.35
+      : streak >= 2
+        ? 1.0
+        : streak === 1
+          ? 0.8
+          : 0.5;
     const accepted = Math.random() < chance;
     const nextStreak = accepted ? 0 : Math.min(2, streak + 1);
     freeWillStreakRef.current = nextStreak;
@@ -2197,15 +2371,15 @@ export default function App() {
         const applyFloorDecay = (val: number, drop: number) =>
           val > 15 ? Math.max(15, val - drop) : val;
 
-        pet.hunger = applyFloorDecay(pet.hunger, elapsedHours * 10 * workFactor * stainlessFactor);
+        pet.hunger = applyFloorDecay(pet.hunger, elapsedHours * 5 * workFactor * stainlessFactor);
         pet.hygiene = applyFloorDecay(
           pet.hygiene ?? 100,
           elapsedHours * 7 * workFactor * stainlessFactor
         );
         if (pet.state !== 'SLEEPING') {
-          pet.energy = applyFloorDecay(pet.energy, elapsedHours * 8 * workFactor);
+          pet.energy = applyFloorDecay(pet.energy, elapsedHours * 3.2 * workFactor);
         }
-        pet.mentalEnergy = applyFloorDecay(pet.mentalEnergy, elapsedHours * 4 * workFactor);
+        pet.mentalEnergy = applyFloorDecay(pet.mentalEnergy, elapsedHours * 3.5 * workFactor);
       }
 
       // 5. Offline affinity decay (-5 per full hour away)
@@ -2255,6 +2429,7 @@ export default function App() {
         activeWorkReward: pet.activeWorkReward,
         activeWorkXp: pet.activeWorkXp,
         activeWorkLabel: pet.activeWorkLabel,
+        grumpyTimer: pet.grumpyTimer,
       });
 
       if (summaryLines.length > 0 || fullHours >= 1) {
@@ -2642,13 +2817,26 @@ export default function App() {
       }
       soundFx.playArtworkReady();
 
+      const inAtelier =
+        houseTierRef.current === 3 &&
+        furnitureRef.current.some(
+          (f) => f.type === 'easel' && isPointInRoom(f.x, f.y, 'bedroom2', 3)
+        );
       const affDelta = applyAffinityGain(pet, 4);
-      applyTraitGain(pet, 'artistico', 4);
-      awardSkillXp('criatividade', 12, { x: pet.x, y: pet.y });
-      pet.inspiration = Math.min(100, pet.inspiration + 12);
+      applyTraitGain(pet, 'artistico', inAtelier ? 5 : 4);
+      awardSkillXp('criatividade', inAtelier ? 18 : 12, { x: pet.x, y: pet.y });
+      pet.inspiration = Math.min(100, pet.inspiration + (inAtelier ? 18 : 12));
       pet.boredom = 0;
       if (pet.grumpyTimer > 0) {
         pet.grumpyTimer = Math.max(0, pet.grumpyTimer - 10);
+      }
+      if (inAtelier) {
+        addFloatingNotice(
+          pet.x,
+          pet.y - 54,
+          '✨ Bônus do 2º Quarto (Ateliê)! +6 Inspiração',
+          '#7C3AED'
+        );
       }
       pet.happyEyesTimer = 2.4;
       pet.isLookingAtScreen = true;
@@ -2997,9 +3185,21 @@ export default function App() {
         setApiErrorBanner(null);
         soundFx.playDiscovery();
 
-        applyTraitGain(pet, traitKey, traitDelta);
+        const pcInStudio =
+          houseTierRef.current === 3 &&
+          Boolean(pcItem && isPointInRoom(pcItem.x, pcItem.y, 'bedroom2', 3));
+        applyTraitGain(pet, traitKey, pcInStudio ? traitDelta + 1 : traitDelta);
         const affGain = applyAffinityGain(pet, 2);
-        awardSkillXp('criatividade', 12, { x: pet.x, y: pet.y });
+        awardSkillXp('criatividade', pcInStudio ? 18 : 12, { x: pet.x, y: pet.y });
+        if (pcInStudio) {
+          pet.inspiration = Math.min(100, pet.inspiration + 6);
+          addFloatingNotice(
+            pet.x,
+            pet.y - 54,
+            '✨ Bônus de Foco no 2º Quarto!',
+            '#7C3AED'
+          );
+        }
         pet.pendingDiaryEntry = true;
         pushPetMemory(pet, `Pesquisei sobre "${res.data.topic}" no PC por sugestão do humano!`);
         pet.activeComputerActivity = null;
@@ -3502,7 +3702,8 @@ export default function App() {
         },
         petRadialMenuRef.current.open,
         houseBillStateRef.current.powerWaterCut,
-        autoPaintAllowed
+        autoPaintAllowed,
+        getRoomComfortBonus(houseTierRef.current, roomFloorsRef.current)
       );
       if (prevPetState === 'SLEEPING' && petRef.current.state !== 'SLEEPING') {
         completeWish('sleep_rest');
@@ -3586,7 +3787,7 @@ export default function App() {
         const diaryFurn = furnitureRef.current.find(
           (f) => f.id === diaryModalRef.current.furnitureId
         );
-          if (diaryFurn && isPetSeeingFurniture(petRef.current, diaryFurn)) {
+          if (diaryFurn && isPetSeeingFurniture(petRef.current, diaryFurn, houseTierRef.current)) {
             triggerDiaryCaught();
           }
         }
@@ -3670,6 +3871,7 @@ export default function App() {
           activeWorkReward: p.activeWorkReward,
           activeWorkXp: p.activeWorkXp,
           activeWorkLabel: p.activeWorkLabel,
+          grumpyTimer: p.grumpyTimer,
         });
       }
 
@@ -3716,7 +3918,8 @@ export default function App() {
               FURNITURE_CATALOG[activeGhostType!].radius,
               furnitureRef.current,
               movingItem?.id,
-              activeGhostType!
+              activeGhostType!,
+              houseTierRef.current
             );
 
           renderWorldCanvas({
@@ -3729,8 +3932,13 @@ export default function App() {
             timeSec,
             timeOfDay: timeOfDayRef.current,
             weather: weatherRef.current,
-            pet: petRef.current,
+            pet:
+              petRef.current.bubbleKind === 'icon'
+                ? petRef.current
+                : { ...petRef.current, bubbleText: null },
             furniture: furnitureRef.current,
+            houseTier: houseTierRef.current,
+            roomFloors: roomFloorsRef.current,
             gardenPlots: gardenPlotsRef.current,
             hasGardeningKit: hasGardeningKitRef.current,
             activeSeedToPlant: activeSeedRef.current,
@@ -3817,14 +4025,15 @@ export default function App() {
           { x: pet.x + 70, y: pet.y + 20 },
           { x: pet.x - 70, y: pet.y + 20 },
           { x: pet.x, y: pet.y - 68 },
-          getRandomIndoorWalkablePoint(),
+          getRandomIndoorWalkablePoint(houseTierRef.current),
         ];
         const escapeTarget =
-          candidates.find((pt) => !isPointBlocked(pt.x, pt.y, 18)) ?? candidates[3];
+          candidates.find((pt) => !isPointBlocked(pt.x, pt.y, 18, houseTierRef.current)) ??
+          candidates[3];
         pet.interactionPauseTimer = 0;
         pet.targetFurnitureId = null;
         pet.targetPlotId = null;
-        pet.path = findPath(pet, escapeTarget);
+        pet.path = findPath(pet, escapeTarget, houseTierRef.current);
         pet.state = 'WANDERING';
         pet.stateTimer = 2.4;
         pet.grumpyTimer = Math.max(pet.grumpyTimer, 14);
@@ -3881,7 +4090,7 @@ export default function App() {
       lastSpokenBubbleRef.current = pet.bubbleText;
       pet.pendingDiaryEntry = true;
       pushPetMemory(pet, 'Recebi muito carinho do meu humano!');
-      addFloatingNotice(pet.x, pet.y - 34, `+${affGain} Afinidade · +4 Mental`, '#EC4899');
+      addFloatingNotice(pet.x, pet.y - 34, `+${affGain} Afinidade · +4 Diversão`, '#EC4899');
       completeWish('pet_affection');
       setHudStats((prev) => ({
         ...prev,
@@ -3959,7 +4168,7 @@ export default function App() {
       spawnParticleBurst(pet.x, pet.y - 16, 'star', 6);
       soundFx.playCheer();
       pushPetMemory(pet, 'Meu humano me elogiou e me deu bastante atenção!');
-      addFloatingNotice(pet.x, pet.y - 34, `+${actualGain} Afinidade · +6 Mental`, '#D97706');
+      addFloatingNotice(pet.x, pet.y - 34, `+${actualGain} Afinidade · +6 Diversão`, '#D97706');
     }
     completeWish('praise_pet');
 
@@ -3982,22 +4191,67 @@ export default function App() {
           Math.abs(worldPos.y - item.y) <= hh
         );
       }
-      const r = FURNITURE_CATALOG[item.type].radius + 10;
+      const r = FURNITURE_CATALOG[item.type].radius + 4;
       return Math.hypot(worldPos.x - item.x, worldPos.y - item.y) <= r;
     };
 
+    let bestItem: PlacedFurniture | null = null;
+    let bestDist = Infinity;
     for (let i = furnitureRef.current.length - 1; i >= 0; i--) {
       const item = furnitureRef.current[i];
       if (isRugFurniture(item.type)) continue;
-      if (matchesItem(item)) return item;
+      if (!matchesItem(item)) continue;
+      const d = Math.hypot(worldPos.x - item.x, worldPos.y - item.y);
+      if (d < bestDist) {
+        bestDist = d;
+        bestItem = item;
+      }
     }
+    if (bestItem) return bestItem;
+
+    let bestRug: PlacedFurniture | null = null;
+    let bestRugDist = Infinity;
     for (let i = furnitureRef.current.length - 1; i >= 0; i--) {
       const item = furnitureRef.current[i];
       if (!isRugFurniture(item.type)) continue;
-      if (matchesItem(item)) return item;
+      if (!matchesItem(item)) continue;
+      const d = Math.hypot(worldPos.x - item.x, worldPos.y - item.y);
+      if (d < bestRugDist) {
+        bestRugDist = d;
+        bestRug = item;
+      }
     }
-    return null;
+    return bestRug;
   }, []);
+
+  const findIndoorPotAt = useCallback((worldPos: Vec2): { id: string; x: number; y: number } | null => {
+    const pots = getHouseIndoorPots(houseTierRef.current);
+    let bestPot: { id: string; x: number; y: number } | null = null;
+    let bestDist = Infinity;
+    for (const pot of pots) {
+      const d = Math.hypot(worldPos.x - pot.x, worldPos.y - pot.y);
+      if (d <= 22 && d < bestDist) {
+        bestDist = d;
+        bestPot = pot;
+      }
+    }
+    return bestPot;
+  }, []);
+
+  const shouldPrioritizeIndoorPot = useCallback(
+    (
+      worldPos: Vec2,
+      pot: { id: string; x: number; y: number } | null,
+      furn: PlacedFurniture | null
+    ): pot is { id: string; x: number; y: number } => {
+      if (!pot) return false;
+      if (!furn || isRugFurniture(furn.type)) return true;
+      const potDist = Math.hypot(worldPos.x - pot.x, worldPos.y - pot.y);
+      const furnDist = Math.hypot(worldPos.x - furn.x, worldPos.y - furn.y);
+      return potDist <= 18 || potDist <= furnDist;
+    },
+    []
+  );
 
   const findPlotAt = useCallback((worldPos: Vec2): GardenPlot | null => {
     for (const plot of gardenPlotsRef.current) {
@@ -4171,25 +4425,33 @@ export default function App() {
       applyTraitGain(pet, 'nerd', 2);
       applyTraitGain(pet, 'trabalhador', 2);
       const affGain = applyAffinityGain(pet, 3);
+      pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 10);
+      pet.mentalEnergy = Math.max(0, pet.mentalEnergy - 8);
       awardWorkXpAndCheckPromotion(12);
       awardSkillXp('mecanica', xpGained || REPAIR_XP_REWARD, target);
       soundFx.playRepairSuccess();
       spawnParticleBurst(target.x, target.y - 10, 'star', 8);
       pet.secondsWithoutAttention = 0;
       const label = FURNITURE_CATALOG[target.type].shortName;
-      pet.bubbleText = `🔧 Consertei ${label} sozinho! (+${xpGained || REPAIR_XP_REWARD} XP Mecânica)`;
+      pet.bubbleText = `🔧 Consertei ${label} sozinho! (+${xpGained || REPAIR_XP_REWARD} XP · -10% Higiene)`;
       pet.bubbleKind = 'speech';
-      pet.bubbleTimer = 4.0;
+      pet.bubbleTimer = 4.6;
       lastSpokenBubbleRef.current = pet.bubbleText;
       pushPetMemory(pet, `Consertei ${label} com minhas próprias mãos!`);
       addFloatingNotice(
         target.x,
         target.y - 30,
-        `🔧 Consertado! +${xpGained || REPAIR_XP_REWARD} XP · +${affGain} Afinidade`,
+        `🔧 Consertado! +${xpGained || REPAIR_XP_REWARD} XP · -10% Higiene · -8% Diversão`,
         '#059669'
       );
       completeWish('repair_object');
       refreshDailyWishes();
+      setHudStats((prev) => ({
+        ...prev,
+        hygiene: pet.hygiene,
+        mentalEnergy: pet.mentalEnergy,
+        mood: describePetMood(pet),
+      }));
       persistPetSnapshot(pet);
     },
     [
@@ -4210,19 +4472,27 @@ export default function App() {
       const target = furnitureRef.current.find((f) => f.id === furnitureId);
       const pet = petRef.current;
       applyTraitGain(pet, 'trabalhador', 1);
+      pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 6);
+      pet.mentalEnergy = Math.max(0, pet.mentalEnergy - 6);
       awardSkillXp('mecanica', xpGained || REPAIR_TRY_XP_REWARD, target ?? pet);
       soundFx.playRepairFail();
       pet.secondsWithoutAttention = 0;
       pet.bubbleText = 'Ops, quase consegui! Posso tentar de novo ou chamar o Técnico!';
       pet.bubbleKind = 'speech';
-      pet.bubbleTimer = 3.6;
+      pet.bubbleTimer = 4.2;
       lastSpokenBubbleRef.current = pet.bubbleText;
       addFloatingNotice(
         target?.x ?? pet.x,
         (target?.y ?? pet.y) - 28,
-        `Quase! +${xpGained || REPAIR_TRY_XP_REWARD} XP Mecânica`,
+        `Quase! +${xpGained || REPAIR_TRY_XP_REWARD} XP · -6% Higiene`,
         '#D97706'
       );
+      setHudStats((prev) => ({
+        ...prev,
+        hygiene: pet.hygiene,
+        mentalEnergy: pet.mentalEnergy,
+        mood: describePetMood(pet),
+      }));
       persistPetSnapshot(pet);
     },
     [addFloatingNotice, applyTraitGain, awardSkillXp, persistPetSnapshot]
@@ -4252,11 +4522,11 @@ export default function App() {
       pet.happyEyesTimer = Math.max(pet.happyEyesTimer, 1.8);
       pet.bubbleText = '📺 Adoro assistir um filminho na TV da sala!';
       pet.bubbleKind = 'speech';
-      pet.bubbleTimer = 3.5;
+      pet.bubbleTimer = 4.2;
       lastSpokenBubbleRef.current = pet.bubbleText;
       soundFx.playCoin();
       recordFurnitureUsage(tvId);
-      addFloatingNotice(target.x, target.y - 28, '📺 +12 Mental · +8 Felicidade', '#0284C7');
+      addFloatingNotice(target.x, target.y - 28, '📺 +12 Diversão · +8 Felicidade', '#0284C7');
       setHudStats((prev) => ({
         ...prev,
         mentalEnergy: pet.mentalEnergy,
@@ -4301,13 +4571,27 @@ export default function App() {
           '#D97706'
         );
       } else {
+        pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 6);
+        pet.mentalEnergy = Math.max(0, pet.mentalEnergy - 6);
         soundFx.playRemove();
-        addFloatingNotice(target.x, target.y - 20, 'Removido do quintal!', '#6C6054');
+        addFloatingNotice(
+          target.x,
+          target.y - 20,
+          'Quintal limpo! -6% Higiene · -6% Diversão',
+          '#6C6054'
+        );
+        setHudStats((prev) => ({
+          ...prev,
+          hygiene: pet.hygiene,
+          mentalEnergy: pet.mentalEnergy,
+          mood: describePetMood(pet),
+        }));
+        persistPetSnapshot(pet);
       }
       setSelectedFurnitureId(null);
       refreshDailyWishes();
     },
-    [addFloatingNotice, refreshDailyWishes]
+    [addFloatingNotice, persistPetSnapshot, refreshDailyWishes]
   );
 
   const handleSendToBath = useCallback(
@@ -4390,8 +4674,8 @@ export default function App() {
         return;
       }
 
-      // Free Will rule (with Pity System) on washing dishes
-      const accepted = rollFreeWillAcceptance();
+      // Free Will rule (with Pity System) on washing dishes (chore)
+      const accepted = rollFreeWillAcceptance(true);
       if (!accepted) {
         triggerFreeWillRefusal('dishes', '🍽️ Recusou lavar a louça!');
         return;
@@ -4400,25 +4684,22 @@ export default function App() {
       dirtyDishesRef.current = 0;
       setDirtyDishes(0);
       pet.secondsWithoutAttention = 0;
-      pet.hygiene = Math.min(100, (pet.hygiene ?? 100) + 5);
-      pet.happyEyesTimer = Math.max(pet.happyEyesTimer, 1.5);
-      if (pet.hunger > 0 && pet.hygiene >= 25 && pet.grumpyTimer > 0) {
-        pet.grumpyTimer = Math.max(0, pet.grumpyTimer - 6);
-      }
+      pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 6);
+      pet.mentalEnergy = Math.max(0, pet.mentalEnergy - 7);
       soundFx.playWater();
       spawnParticleBurst(item.x, item.y - 8, 'water', 10);
-      spawnParticleBurst(pet.x, pet.y - 10, 'water', 6);
-      pet.bubbleText = '🍽️ Pia limpinha e brilhando! +5% Higiene!';
+      pet.bubbleText = '🍽️ Pia limpinha! Só sujei um pouco as patas (-6% Higiene).';
       pet.bubbleKind = 'speech';
-      pet.bubbleTimer = 3.5;
+      pet.bubbleTimer = 4.4;
       lastSpokenBubbleRef.current = pet.bubbleText;
       pushPetMemory(pet, 'Lavei toda a louça suja na pia da cozinha!');
-      addFloatingNotice(item.x, item.y - 28, 'Louça lavada! +5% Higiene', '#059669');
+      addFloatingNotice(item.x, item.y - 28, 'Louça lavada! -6% Higiene · -7% Diversão', '#059669');
       recordFurnitureUsage(sinkId);
       completeWish('wash_dishes');
       setHudStats((prev) => ({
         ...prev,
         hygiene: pet.hygiene,
+        mentalEnergy: pet.mentalEnergy,
         mood: describePetMood(pet),
       }));
       persistPetSnapshot(pet);
@@ -4460,7 +4741,7 @@ export default function App() {
 
   const handleSneakReadDiary = () => {
     const diaryFurn = furnitureRef.current.find((f) => f.id === diaryModal.furnitureId);
-    if (diaryFurn && isPetSeeingFurniture(petRef.current, diaryFurn)) {
+    if (diaryFurn && isPetSeeingFurniture(petRef.current, diaryFurn, houseTierRef.current)) {
       triggerDiaryCaught();
       return;
     }
@@ -4477,10 +4758,15 @@ export default function App() {
       coinsRef.current = next;
       return next;
     });
-    const initialSpot = findFirstValidGridSpot(type, furnitureRef.current, {
-      x: petRef.current.x,
-      y: petRef.current.y,
-    });
+    const initialSpot = findFirstValidGridSpot(
+      type,
+      furnitureRef.current,
+      {
+        x: petRef.current.x,
+        y: petRef.current.y,
+      },
+      houseTierRef.current
+    );
     placingPaidPriceRef.current = info.price;
     editDraftPosRef.current = initialSpot;
     setEditDraftPos(initialSpot);
@@ -4490,6 +4776,344 @@ export default function App() {
     soundFx.playCoin();
   };
 
+  const handleUpgradeHouse = useCallback(
+    (targetTier: HouseTier) => {
+      const currentTier = houseTierRef.current;
+      if (targetTier !== currentTier + 1) return;
+      const petCurrent = petRef.current;
+      const currentLevel =
+        petCurrent.careerLevel ?? getCareerLevelInfo(petCurrent.careerXp ?? 0).level;
+      const requiredLevel = HOUSE_TIER_REQUIRED_LEVEL[targetTier];
+      if (
+        targetTier > getMaxHouseTierForLevel(currentLevel) ||
+        currentLevel < requiredLevel
+      ) {
+        addFloatingNotice(
+          petCurrent.x,
+          petCurrent.y - 34,
+          `🔒 Requer Nível ${requiredLevel} para ampliar!`,
+          '#D97706'
+        );
+        return;
+      }
+      const tierInfo = HOUSE_TIERS[targetTier];
+      if (!tierInfo || coinsRef.current < tierInfo.price) return;
+
+      setCoins((c) => {
+        const next = Math.max(0, c - tierInfo.price);
+        coinsRef.current = next;
+        return next;
+      });
+
+      houseTierRef.current = targetTier;
+      setHouseTier(targetTier);
+      const syncedPlots = syncGardenPlotsForHouseTier(targetTier, gardenPlotsRef.current);
+      gardenPlotsRef.current = syncedPlots;
+      setGardenPlots(syncedPlots);
+      const relocated = relocateOutOfBoundsFurniture(furnitureRef.current, targetTier);
+      furnitureRef.current = relocated;
+      setFurniture(relocated);
+
+      const pet = petRef.current;
+      pet.houseTier = targetTier;
+      if (isPointBlocked(pet.x, pet.y, 18, targetTier)) {
+        const safePt = getRandomIndoorWalkablePoint(targetTier);
+        pet.x = safePt.x;
+        pet.y = safePt.y;
+        pet.path = [];
+      }
+      pet.affinity = Math.min(100, pet.affinity + 5);
+      pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 20);
+      pet.boredom = 0;
+      pet.happyEyesTimer = 3.0;
+      pet.bubbleText = `Nossa casa cresceu!! Agora é ${tierInfo.name} (${syncedPlots.length}/3 canteiros no quintal)!`;
+      pet.bubbleKind = 'speech';
+      pet.bubbleTimer = 5.5;
+      lastSpokenBubbleRef.current = pet.bubbleText;
+      lastHudBubbleRef.current = pet.bubbleText;
+      triggerHudBubble(pet.bubbleText, 'speech');
+      pushPetMemory(pet, `Ampliamos nossa casa para ${tierInfo.name}!`);
+      persistPetSnapshot(pet);
+      soundFx.playPromotion();
+      addFloatingNotice(
+        pet.x,
+        pet.y - 36,
+        `🏠 ${tierInfo.name} · 🌱 ${syncedPlots.length}/3 canteiro(s)!`,
+        '#059669'
+      );
+    },
+    [addFloatingNotice, persistPetSnapshot, triggerHudBubble]
+  );
+
+  const handleWaterIndoorPot = useCallback(
+    (pot: { id: string; x: number; y: number }) => {
+      const now = Date.now();
+      const cooldownEnd = indoorPotCooldownRef.current[pot.id] ?? 0;
+      if (now < cooldownEnd) {
+        const secs = Math.max(1, Math.ceil((cooldownEnd - now) / 1000));
+        spawnParticleBurst(pot.x, pot.y - 4, 'water', 2);
+        addFloatingNotice(pot.x, pot.y - 24, `💧 Vaso já regado (${secs}s)`, '#0284C7');
+        return;
+      }
+
+      indoorPotCooldownRef.current[pot.id] = now + 45_000;
+      spawnParticleBurst(pot.x, pot.y - 6, 'water', 7);
+      spawnHeartBurst(pot.x, pot.y - 16, 2);
+      soundFx.playWater();
+
+      const pet = petRef.current;
+      pet.secondsWithoutAttention = 0;
+      pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 6);
+      pet.boredom = Math.max(0, (pet.boredom ?? 0) - 12);
+      pet.inspiration = Math.min(100, pet.inspiration + 3);
+      pet.affinity = Math.min(100, pet.affinity + 1);
+      pet.happyEyesTimer = Math.max(pet.happyEyesTimer, 2.0);
+      if (pet.state !== 'WORKING' && pet.state !== 'SLEEPING') {
+        pet.bubbleText = '🌸 A plantinha da sala ficou linda e o ambiente mais fresco!';
+        pet.bubbleKind = 'speech';
+        pet.bubbleTimer = 3.6;
+        lastSpokenBubbleRef.current = pet.bubbleText;
+        triggerHudBubble(pet.bubbleText, 'speech');
+      }
+
+      addFloatingNotice(pot.x, pot.y - 26, '🌸 Vaso cuidado! +6% Diversão · Conforto', '#059669');
+      setHudStats((prev) => ({
+        ...prev,
+        mentalEnergy: pet.mentalEnergy,
+        inspiration: pet.inspiration,
+        affinity: pet.affinity,
+        mood: describePetMood(pet),
+      }));
+      persistPetSnapshot(pet);
+    },
+    [addFloatingNotice, persistPetSnapshot, spawnHeartBurst, spawnParticleBurst, triggerHudBubble]
+  );
+
+  const handleDebugAddCoins = useCallback(
+    (amount: number) => {
+      setCoins((c) => {
+        const next = Math.max(0, c + amount);
+        coinsRef.current = next;
+        return next;
+      });
+      soundFx.playCoin();
+      addFloatingNotice(
+        petRef.current.x,
+        petRef.current.y - 34,
+        `🛠️ +${amount.toLocaleString('pt-BR')} Moedas!`,
+        '#D97706'
+      );
+    },
+    [addFloatingNotice]
+  );
+
+  const handleDebugLevelUp = useCallback(() => {
+    const pet = petRef.current;
+    const currentXp = pet.careerXp ?? 0;
+    const currentInfo = getCareerLevelInfo(currentXp);
+    const nextLevelInfo = CAREER_LEVELS.find((l) => l.level === currentInfo.level + 1);
+    const xpDelta = nextLevelInfo ? Math.max(1, nextLevelInfo.minXp - currentXp) : 100;
+    const res = awardWorkXpAndCheckPromotion(xpDelta);
+    persistPetSnapshot(pet);
+    addFloatingNotice(
+      pet.x,
+      pet.y - 36,
+      res.promoted
+        ? `🛠️ Nível ${res.level} (${res.title}) desbloqueado!`
+        : `🛠️ Nível máximo (Nv. ${res.level}) · +${xpDelta} XP!`,
+      '#059669'
+    );
+  }, [addFloatingNotice, awardWorkXpAndCheckPromotion, persistPetSnapshot]);
+
+  const handleDebugRestoreAllNeeds = useCallback(() => {
+    const pet = petRef.current;
+    pet.hunger = 100;
+    pet.energy = 100;
+    pet.mentalEnergy = 100;
+    pet.hygiene = 100;
+    pet.health = 100;
+    pet.inspiration = 100;
+    pet.boredom = 0;
+    pet.grumpyTimer = 0;
+    pet.sleepEndTime = undefined;
+    if (pet.state === 'SLEEPING') {
+      pet.state = 'WANDERING';
+      pet.targetFurnitureId = null;
+      pet.stateTimer = 1.8;
+    }
+    pet.happyEyesTimer = Math.max(pet.happyEyesTimer, 2.5);
+    persistPetSnapshot(pet);
+    setHudStats((prev) => ({
+      ...prev,
+      hunger: 100,
+      energy: 100,
+      mentalEnergy: 100,
+      hygiene: 100,
+      health: 100,
+      inspiration: 100,
+      grumpyTimer: 0,
+      state: pet.state,
+      mood: describePetMood(pet),
+    }));
+    soundFx.playPromotion();
+    addFloatingNotice(pet.x, pet.y - 34, '🛠️ Necessidades 100% restauradas!', '#16A34A');
+  }, [addFloatingNotice, persistPetSnapshot]);
+
+  const handleDebugAdvanceTimeAndCooldowns = useCallback(() => {
+    const now = Date.now();
+    // 1. Zero all interaction & minigame cooldowns
+    setPetCooldownEndTime(0);
+    petCooldownEndRef.current = 0;
+    setPraiseCooldownEndTime(0);
+    praiseCooldownEndRef.current = 0;
+    setSoccerCooldownEndTime(0);
+    soccerCooldownEndRef.current = 0;
+    setLakeCooldownEndTime(0);
+    lakeCooldownEndRef.current = 0;
+    fishingCooldownEndRef.current = 0;
+    basketballCooldownEndRef.current = 0;
+    arcadeCooldownEndRef.current = 0;
+    guitarCooldownEndRef.current = 0;
+    setEspressoCooldownEndTime(0);
+    sinkComplaintEndRef.current = 0;
+    indoorPotCooldownRef.current = {};
+
+    try {
+      [
+        STORAGE_KEYS.PET_COOLDOWN_END,
+        STORAGE_KEYS.PRAISE_COOLDOWN_END,
+        STORAGE_KEYS.SOCCER_COOLDOWN_END,
+        STORAGE_KEYS.LAKE_COOLDOWN_END,
+        STORAGE_KEYS.FISHING_COOLDOWN_END,
+        STORAGE_KEYS.BASKETBALL_COOLDOWN_END,
+        STORAGE_KEYS.ARCADE_COOLDOWN_END,
+        STORAGE_KEYS.GUITAR_COOLDOWN_END,
+        STORAGE_KEYS.ESPRESSO_COOLDOWN_END,
+        STORAGE_KEYS.SINK_COMPLAINT_COOLDOWN_END,
+        STORAGE_KEYS.LEGACY_LAST_PET,
+        STORAGE_KEYS.LEGACY_LAST_PRAISE,
+        STORAGE_KEYS.LEGACY_LAST_SOCCER,
+      ].forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // Ignore storage errors
+    }
+
+    // 2. Restore quick gig charges & social battery
+    setQuickGigCharges(resetQuickGigCharges());
+    setQuickGigHourlyCap(resetQuickGigHourlyCap());
+    setSocialBattery(addSocialBattery(SOCIAL_BATTERY_MAX));
+
+    // 3. Mature all watered garden plots immediately
+    const maturedPlots = gardenPlotsRef.current.map((p) =>
+      p.seed && p.stage < 3
+        ? { ...p, stage: 3 as const, growthProgress: 1, watered: false, growthEndTime: undefined }
+        : p
+    );
+    gardenPlotsRef.current = maturedPlots;
+    setGardenPlots(maturedPlots);
+
+    // 4. Finish active sleep or work shift immediately
+    const pet = petRef.current;
+    pet.workCooldown = 0;
+    pet.computerCooldown = 0;
+    pet.paintCooldown = 0;
+    pet.diaryCooldown = 0;
+    pet.ballCooldown = 0;
+    pet.affectionSeekCooldown = 0;
+    if (pet.state === 'SLEEPING') {
+      pet.sleepEndTime = now - 1000;
+      pet.energy = 100;
+      pet.state = 'WANDERING';
+      pet.targetFurnitureId = null;
+      pet.stateTimer = 1.6;
+    } else if (pet.state === 'WORKING') {
+      const reward = pet.activeWorkReward > 0 ? pet.activeWorkReward : 65;
+      const xpEarned = pet.activeWorkXp ?? 40;
+      pet.state = 'WANDERING';
+      pet.x = WORK_GATE.approachX;
+      pet.y = WORK_GATE.approachY;
+      pet.stateTimer = 2.0;
+      pet.activeWorkReward = 0;
+      pet.activeWorkLabel = null;
+      pet.activeWorkXp = undefined;
+      pet.workStartTime = undefined;
+      pet.workDurationMs = undefined;
+      pet.workEndTime = undefined;
+      setCoins((c) => {
+        const next = c + reward;
+        coinsRef.current = next;
+        return next;
+      });
+      awardWorkXpAndCheckPromotion(xpEarned);
+    }
+
+    persistPetSnapshot(pet);
+    setHudStats((prev) => ({
+      ...prev,
+      energy: pet.energy,
+      state: pet.state,
+      workStartTime: pet.workStartTime,
+      workDurationMs: pet.workDurationMs,
+      workEndTime: pet.workEndTime,
+      activeWorkReward: pet.activeWorkReward,
+      activeWorkXp: pet.activeWorkXp,
+      activeWorkLabel: pet.activeWorkLabel,
+      mood: describePetMood(pet),
+    }));
+    soundFx.playCoin();
+    addFloatingNotice(pet.x, pet.y - 34, '🛠️ Tempo avançado & cooldowns zerados!', '#0284C7');
+  }, [addFloatingNotice, awardWorkXpAndCheckPromotion, persistPetSnapshot]);
+
+  const handleApplyRoomFloor = useCallback(
+    (roomId: HouseRoomId, config: RoomFloorConfig, cost: number) => {
+      const unlocked = HOUSE_TIERS[houseTierRef.current].unlockedRooms;
+      if (!unlocked.includes(roomId)) return;
+      if (coinsRef.current < cost) return;
+
+      setCoins((c) => {
+        const next = Math.max(0, c - cost);
+        coinsRef.current = next;
+        return next;
+      });
+
+      const nextFloors: HouseFloorMap = {
+        ...roomFloorsRef.current,
+        [roomId]: { ...config },
+      };
+      roomFloorsRef.current = nextFloors;
+      setRoomFloors(nextFloors);
+
+      const roomName = ROOM_LABELS_BY_TIER[houseTierRef.current][roomId] ?? 'Cômodo';
+      const styleName = FLOOR_STYLE_CATALOG[config.style]?.name ?? 'Piso';
+      const pet = petRef.current;
+      pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 8);
+      pet.affinity = Math.min(100, pet.affinity + 1);
+      pet.happyEyesTimer = 2.0;
+      pet.bubbleText = `Adorei o piso novo de ${styleName} no(a) ${roomName}!`;
+      pet.bubbleKind = 'speech';
+      pet.bubbleTimer = 4.6;
+      lastSpokenBubbleRef.current = pet.bubbleText;
+      lastHudBubbleRef.current = pet.bubbleText;
+      triggerHudBubble(pet.bubbleText, 'speech');
+      persistPetSnapshot(pet);
+      soundFx.playPlace();
+      addFloatingNotice(pet.x, pet.y - 34, `🎨 Piso de ${roomName} renovado!`, '#D97706');
+    },
+    [addFloatingNotice, persistPetSnapshot, triggerHudBubble]
+  );
+
+  const handleEnterArrangeMode = useCallback(() => {
+    setShopOpen(false);
+    setSelectedFurnitureId(null);
+    addFloatingNotice(
+      petRef.current.x,
+      petRef.current.y - 36,
+      '🛠️ Toque em qualquer móvel para mover na grade!',
+      '#0284C7'
+    );
+    triggerHudBubble('Pode organizar os móveis do jeitinho que quiser!', 'speech');
+  }, [addFloatingNotice, triggerHudBubble]);
+
   const handleConfirmPlacement = useCallback(() => {
     const draft = editDraftPosRef.current;
     if (!draft) return;
@@ -4498,7 +5122,17 @@ export default function App() {
     if (placingTypeRef.current) {
       const type = placingTypeRef.current;
       const radius = FURNITURE_CATALOG[type].radius;
-      if (canPlaceFurniture(snapped.x, snapped.y, radius, furnitureRef.current, undefined, type)) {
+      if (
+        canPlaceFurniture(
+          snapped.x,
+          snapped.y,
+          radius,
+          furnitureRef.current,
+          undefined,
+          type,
+          houseTierRef.current
+        )
+      ) {
         const totalFridge = getTotalFridgeItems(fridgeInventoryRef.current);
         const newItem: PlacedFurniture = {
           id: `${type}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -4512,7 +5146,7 @@ export default function App() {
           wearCount: 0,
           isBroken: false,
         };
-        const updated = [...furnitureRef.current, newItem];
+        const updated = sortFurnitureLayers([...furnitureRef.current, newItem]);
         furnitureRef.current = updated;
         setFurniture(updated);
         addFloatingNotice(newItem.x, newItem.y - 24, FURNITURE_CATALOG[type].shortName, '#059669');
@@ -4565,9 +5199,21 @@ export default function App() {
         return;
       }
       const radius = FURNITURE_CATALOG[target.type].radius;
-      if (canPlaceFurniture(snapped.x, snapped.y, radius, furnitureRef.current, moveId, target.type)) {
-        const updated = furnitureRef.current.map((item) =>
-          item.id === moveId ? { ...item, x: snapped.x, y: snapped.y } : item
+      if (
+        canPlaceFurniture(
+          snapped.x,
+          snapped.y,
+          radius,
+          furnitureRef.current,
+          moveId,
+          target.type,
+          houseTierRef.current
+        )
+      ) {
+        const updated = sortFurnitureLayers(
+          furnitureRef.current.map((item) =>
+            item.id === moveId ? { ...item, x: snapped.x, y: snapped.y } : item
+          )
         );
         furnitureRef.current = updated;
         setFurniture(updated);
@@ -4800,12 +5446,14 @@ export default function App() {
       }
 
       const excellent = payload.hits === payload.totalStages;
-      const scale = excellent ? 1 : 0.65;
-      const hungerGain = Math.round(recipe.rewards.hunger * scale);
-      const healthGain = Math.round((recipe.rewards.health ?? 0) * scale);
-      const mentalGain = Math.round((recipe.rewards.mental ?? 0) * scale);
-      const joyGain = Math.round((recipe.rewards.inspiration ?? 0) * scale);
-      const baseAffinity = excellent ? (recipe.rewards.affinity ?? 0) : 0;
+      const cookingLvl = getSkillProgress(pet.skills?.culinaria ?? 0).level;
+      const outcome = computeCookedDishOutcome({
+        recipe,
+        cookingLevel: cookingLvl,
+        excellent,
+        date: new Date(),
+      });
+      const { hungerGain, healthGain, mentalGain, joyGain, baseAffinity, timeReaction } = outcome;
 
       pet.hunger = Math.min(100, pet.hunger + hungerGain);
       pet.health = Math.min(100, pet.health + healthGain);
@@ -4816,10 +5464,10 @@ export default function App() {
       pet.happyEyesTimer = Math.max(pet.happyEyesTimer, excellent ? 2.2 : 1.3);
       pet.pendingDiaryEntry = true;
       pet.bubbleText = excellent
-        ? `🍳 ${recipe.name} perfeito! Que aroma incrível!`
+        ? `🍳 ${recipe.name} perfeito! ${timeReaction || 'Que aroma incrível!'}`
         : `😅 ${recipe.name} ficou meio queimadinho, mas deu pra comer!`;
       pet.bubbleKind = 'speech';
-      pet.bubbleTimer = 4.0;
+      pet.bubbleTimer = 4.6;
       lastSpokenBubbleRef.current = pet.bubbleText;
       pushPetMemory(
         pet,
@@ -5006,6 +5654,15 @@ export default function App() {
       showKitNoticeBanner('Compre o Kit de Jardinagem na Loja para preparar a terra e plantar');
       return;
     }
+    if (gardenPlotsRef.current.length === 0) {
+      addFloatingNotice(
+        petRef.current.x,
+        petRef.current.y - 30,
+        '🌱 Amplie a casa para 1 Quarto para liberar o 1º canteiro!',
+        '#D97706'
+      );
+      return;
+    }
     const info = SEED_CATALOG[seed];
     if (coinsRef.current < info.price) return;
     cancelPlacementOrSeed();
@@ -5025,6 +5682,15 @@ export default function App() {
   const handlePlantStarterSeed = (seed: 'carrot' | 'tomato') => {
     if (!hasGardeningKitRef.current) {
       showKitNoticeBanner('Compre o Kit de Jardinagem na Loja para preparar a terra e plantar');
+      return;
+    }
+    if (gardenPlotsRef.current.length === 0) {
+      addFloatingNotice(
+        petRef.current.x,
+        petRef.current.y - 30,
+        '🌱 Amplie a casa para 1 Quarto para liberar o 1º canteiro!',
+        '#D97706'
+      );
       return;
     }
     if ((starterSeedsRef.current[seed] || 0) <= 0) return;
@@ -5245,15 +5911,13 @@ export default function App() {
       : `+${awardedCoins}🪙`;
 
     if (gigId === 'neighborhood_clean') {
-      pet.hygiene = Math.min(100, (pet.hygiene ?? 100) + 6);
-      if (pet.hunger > 0 && pet.hygiene >= 25 && pet.grumpyTimer > 0) {
-        pet.grumpyTimer = Math.max(0, pet.grumpyTimer - 6);
-      }
+      pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 10);
+      pet.mentalEnergy = Math.max(0, pet.mentalEnergy - 8);
       awardSkillXp('mecanica', 12);
       addFloatingNotice(
         pet.x,
         pet.y - 36,
-        `🧹 ${coinLabel} · +12 XP Mecânica · +6% Higiene!`,
+        `🧹 ${coinLabel} · +12 XP Mecânica · -10% Higiene`,
         '#059669'
       );
       pushPetMemory(
@@ -5266,16 +5930,18 @@ export default function App() {
             ? `Calçada brilhando! Limpei ${scoreCount} itens e ganhei +${awardedCoins} moedas!`
             : `Calçada brilhando! Limpei ${scoreCount} itens e treinei Mecânica (teto 180🪙/h atingido).`;
         pet.bubbleKind = 'speech';
-        pet.bubbleTimer = 5.2;
+        pet.bubbleTimer = 5.4;
         lastSpokenBubbleRef.current = pet.bubbleText;
       }
     } else if (gigId === 'digital_freelance') {
+      pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 3);
+      pet.mentalEnergy = Math.max(0, pet.mentalEnergy - 6);
       applyTraitGain(pet, 'nerd', 3);
       awardSkillXp('criatividade', 12);
       addFloatingNotice(
         pet.x,
         pet.y - 36,
-        `💻 ${coinLabel} · +12 XP Lógica · +${xpEarned} XP Profissional!`,
+        `💻 ${coinLabel} · +12 XP Lógica · -6% Diversão`,
         '#4F46E5'
       );
       pushPetMemory(
@@ -5288,14 +5954,16 @@ export default function App() {
             ? `Código entregue! Fiz ${scoreCount} correções e ganhei +${awardedCoins} moedas!`
             : `Código entregue! Fiz ${scoreCount} correções e ganhei XP de Lógica (teto 180🪙/h atingido).`;
         pet.bubbleKind = 'speech';
-        pet.bubbleTimer = 5.2;
+        pet.bubbleTimer = 5.4;
         lastSpokenBubbleRef.current = pet.bubbleText;
       }
     } else {
+      pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 5);
+      pet.mentalEnergy = Math.max(0, pet.mentalEnergy - 6);
       addFloatingNotice(
         pet.x,
         pet.y - 36,
-        `📦 ${coinLabel} · +${xpEarned} XP Profissional!`,
+        `📦 ${coinLabel} · -5% Higiene · -6% Diversão`,
         '#D97706'
       );
       pushPetMemory(
@@ -5308,7 +5976,7 @@ export default function App() {
             ? `Bico concluído! Organizei ${scoreCount} encomendas e ganhei +${awardedCoins} moedas!`
             : `Bico concluído! Organizei ${scoreCount} encomendas e ganhei XP (teto 180🪙/h atingido).`;
         pet.bubbleKind = 'speech';
-        pet.bubbleTimer = 5.2;
+        pet.bubbleTimer = 5.4;
         lastSpokenBubbleRef.current = pet.bubbleText;
       }
     }
@@ -5316,6 +5984,7 @@ export default function App() {
     setHudStats((prev) => ({
       ...prev,
       hygiene: pet.hygiene,
+      mentalEnergy: pet.mentalEnergy,
       traits: { ...pet.traits },
       skills: sanitizePetSkills(pet.skills),
       mood: describePetMood(pet),
@@ -5649,8 +6318,8 @@ export default function App() {
     soundFx.playWater();
 
     pet.secondsWithoutAttention = 0;
-    pet.hygiene = Math.min(100, (pet.hygiene ?? 100) + 20);
-    pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 15);
+    pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 18);
+    pet.health = Math.min(100, pet.health + 10);
     pet.inspiration = Math.min(100, pet.inspiration + 15);
     const affGain = applyAffinityGain(pet, 2);
     applyTraitGain(pet, 'curioso', 1);
@@ -5660,20 +6329,20 @@ export default function App() {
     pet.happyEyesTimer = Math.max(pet.happyEyesTimer, 2.2);
     pet.pendingDiaryEntry = true;
     pushPetMemory(pet, 'Nadei e me refresquei no lago do quintal!');
-    pet.bubbleText = '🏊 Que delícia nadar no lago! +15 Felicidade!';
+    pet.bubbleText = '🏊 Que delícia nadar no lago! +18% Diversão!';
     pet.bubbleKind = 'speech';
-    pet.bubbleTimer = 3.8;
+    pet.bubbleTimer = 4.4;
     lastSpokenBubbleRef.current = pet.bubbleText;
 
     addFloatingNotice(
       pondPos.x,
       pondPos.y - 20,
-      `+20% Higiene · +15% Mental · +15 Felicidade · +${affGain} Afinidade`,
+      `+18% Diversão · +10% Saúde · +15 Felicidade · +${affGain} Afinidade`,
       '#0284C7'
     );
     setHudStats((prev) => ({
       ...prev,
-      hygiene: pet.hygiene,
+      health: pet.health,
       mentalEnergy: pet.mentalEnergy,
       inspiration: pet.inspiration,
       affinity: pet.affinity,
@@ -5897,7 +6566,7 @@ export default function App() {
     addFloatingNotice(
       pet.x,
       pet.y - 32,
-      `+10% Mental · +3 Afinidade${result.coinsEarned > 0 ? ` · +${result.coinsEarned} moedas` : ''}`,
+      `+10% Diversão · +3 Afinidade${result.coinsEarned > 0 ? ` · +${result.coinsEarned} moedas` : ''}`,
       '#4F46E5'
     );
     setHudStats((prev) => ({
@@ -6042,7 +6711,7 @@ export default function App() {
       damage: 0,
       isBroken: false,
     }));
-    const starterGarden = DEFAULT_GARDEN_PLOTS.map((plot) => ({ ...plot }));
+    const starterGarden = syncGardenPlotsForHouseTier(0);
     const freshBillState = createInitialHouseBillState();
     const freshWishes = generateDailyWishes(
       freshPet,
@@ -6070,7 +6739,18 @@ export default function App() {
     starterSeedsRef.current = { carrot: 0, tomato: 0 };
     houseBillStateRef.current = freshBillState;
     dailyWishesRef.current = freshWishes;
+    houseTierRef.current = 0;
+    const defaultFloors: HouseFloorMap = {
+      main: { ...DEFAULT_ROOM_FLOORS.main },
+      kitchen: { ...DEFAULT_ROOM_FLOORS.kitchen },
+      bedroom1: { ...DEFAULT_ROOM_FLOORS.bedroom1 },
+      bedroom2: { ...DEFAULT_ROOM_FLOORS.bedroom2 },
+      bathroom: { ...DEFAULT_ROOM_FLOORS.bathroom },
+    };
+    roomFloorsRef.current = defaultFloors;
 
+    setHouseTier(0);
+    setRoomFloors(defaultFloors);
     setFurniture(starterFurniture);
     setGardenPlots(starterGarden);
     setCoins(100);
@@ -6159,12 +6839,16 @@ export default function App() {
       activeWorkReward: 0,
       activeWorkXp: undefined,
       activeWorkLabel: null,
+      grumpyTimer: 0,
     });
     try {
       localStorage.setItem(STORAGE_KEYS.INITIALIZED, '1');
       localStorage.setItem(STORAGE_KEYS.FURNITURE_V2_MIGRATED, '1');
       localStorage.setItem(STORAGE_KEYS.YARD_DECOR_V1_MIGRATED, '1');
       localStorage.setItem(STORAGE_KEYS.KITCHEN_RUGS_V3_MIGRATED, '1');
+      localStorage.setItem(STORAGE_KEYS.KITNET_RELOCATED_V1, '1');
+      localStorage.removeItem(STORAGE_KEYS.HOUSE_TIER);
+      localStorage.removeItem(STORAGE_KEYS.ROOM_FLOORS);
       localStorage.removeItem(STORAGE_KEYS.DIRTY_DISHES);
       localStorage.removeItem(STORAGE_KEYS.SINK_COMPLAINT_COOLDOWN_END);
       localStorage.removeItem(STORAGE_KEYS.PET_COOLDOWN_END);
@@ -6252,12 +6936,19 @@ export default function App() {
         starterSeedsRef.current = nextStarter;
         setStarterSeeds(nextStarter);
       }
-      petRef.current.secondsWithoutAttention = 0;
+      const gardenPet = petRef.current;
+      gardenPet.secondsWithoutAttention = 0;
+      gardenPet.hygiene = Math.max(0, (gardenPet.hygiene ?? 100) - 5);
       seedPaidPriceRef.current = 0;
       setActiveSeedToPlant(null);
       spawnParticleBurst(plot.x, plot.y - 6, 'water', 6);
       soundFx.playWater();
-      addFloatingNotice(plot.x, plot.y - 26, 'Plantado & Regado!', '#16A34A');
+      addFloatingNotice(plot.x, plot.y - 26, 'Plantado & Regado! (-5% Higiene)', '#16A34A');
+      setHudStats((prev) => ({
+        ...prev,
+        hygiene: gardenPet.hygiene,
+        mood: describePetMood(gardenPet),
+      }));
       awardSkillXp('jardinagem', 10, plot);
       completeWish('garden_care');
       return;
@@ -6355,7 +7046,12 @@ export default function App() {
       !activeSeedRef.current
     ) {
       const hovered = findFurnitureAt(worldPos);
-      hoveredFurnitureIdRef.current = hovered ? hovered.id : null;
+      const hoveredPot = findIndoorPotAt(worldPos);
+      hoveredFurnitureIdRef.current = shouldPrioritizeIndoorPot(worldPos, hoveredPot, hovered)
+        ? null
+        : hovered
+          ? hovered.id
+          : null;
       const hoveredPlot = findPlotAt(worldPos);
       hoveredPlotIdRef.current = hoveredPlot ? hoveredPlot.id : null;
       hoveredGateRef.current = isPointOnWorkGate(worldPos);
@@ -6459,6 +7155,26 @@ export default function App() {
       const worldPos = screenToWorld(e.clientX, e.clientY);
       if (!worldPos) return;
 
+      // Secret Debug / Test Panel: 5 consecutive clicks on the top-left fence post
+      if (
+        worldPos.x >= 12 &&
+        worldPos.x <= 78 &&
+        worldPos.y >= 10 &&
+        worldPos.y <= 62
+      ) {
+        const nowTap = Date.now();
+        const prev = secretFenceClicksRef.current;
+        const nextCount = nowTap - prev.lastClickAt <= 2500 ? prev.count + 1 : 1;
+        secretFenceClicksRef.current = { count: nextCount, lastClickAt: nowTap };
+        if (nextCount >= 5) {
+          secretFenceClicksRef.current = { count: 0, lastClickAt: 0 };
+          soundFx.playPlace();
+          setDebugModalOpen(true);
+        }
+        return;
+      }
+      secretFenceClicksRef.current.count = 0;
+
       // 1. Catching or tapping pet (fallback if pet moved under cursor)
       if (isPointOnPet(worldPos)) {
         e.stopPropagation();
@@ -6501,9 +7217,9 @@ export default function App() {
         return;
       }
 
-      // 2. Clicking the Work Gate
+      // 2. Clicking the Work Gate -> Choice between City Minimap & Work/Gigs
       if (isPointOnWorkGate(worldPos)) {
-        setWorkGateOpen(true);
+        setGateChoiceOpen(true);
         setSelectedFurnitureId(null);
         return;
       }
@@ -6550,11 +7266,22 @@ export default function App() {
               '#16A34A'
             );
           }
+          const gardenHarvestPet = petRef.current;
+          gardenHarvestPet.hygiene = Math.max(0, (gardenHarvestPet.hygiene ?? 100) - 5);
           awardSkillXp('jardinagem', 12, plot);
-          pet.bubbleKind = 'speech';
-          pet.bubbleTimer = 3.2;
-          pet.pendingDiaryEntry = true;
-          pushPetMemory(pet, 'Comemos algo fresquinho colhido na horta do quintal!');
+          gardenHarvestPet.bubbleKind = 'speech';
+          gardenHarvestPet.bubbleTimer = 4.2;
+          gardenHarvestPet.pendingDiaryEntry = true;
+          pushPetMemory(gardenHarvestPet, 'Comemos algo fresquinho colhido na horta do quintal!');
+          setHudStats((prev) => ({
+            ...prev,
+            hunger: gardenHarvestPet.hunger,
+            health: gardenHarvestPet.health,
+            hygiene: gardenHarvestPet.hygiene,
+            mentalEnergy: gardenHarvestPet.mentalEnergy,
+            inspiration: gardenHarvestPet.inspiration,
+            mood: describePetMood(gardenHarvestPet),
+          }));
 
           const updated = gardenPlotsRef.current.map((p) =>
             p.id === plot.id
@@ -6574,7 +7301,9 @@ export default function App() {
           return;
         }
         if (plot.seed && !plot.watered && plot.stage < 3) {
-          petRef.current.secondsWithoutAttention = 0;
+          const waterPet = petRef.current;
+          waterPet.secondsWithoutAttention = 0;
+          waterPet.hygiene = Math.max(0, (waterPet.hygiene ?? 100) - 5);
           const remainingMs =
             Math.max(0.05, 1 - plot.growthProgress) * SEED_CATALOG[plot.seed].growthSeconds * 1000;
           const growthEndTime = Date.now() + remainingMs;
@@ -6585,7 +7314,12 @@ export default function App() {
           setGardenPlots(updated);
           spawnParticleBurst(plot.x, plot.y - 6, 'water', 6);
           soundFx.playWater();
-          addFloatingNotice(plot.x, plot.y - 24, 'Regado!', '#0284C7');
+          addFloatingNotice(plot.x, plot.y - 24, 'Regado! (-5% Higiene)', '#0284C7');
+          setHudStats((prev) => ({
+            ...prev,
+            hygiene: waterPet.hygiene,
+            mood: describePetMood(waterPet),
+          }));
           awardSkillXp('jardinagem', 10, plot);
           completeWish('garden_care');
           return;
@@ -6624,8 +7358,14 @@ export default function App() {
         return;
       }
 
-      // 5. Clicking placed furniture
+      // 5. Clicking placed furniture or indoor flower pots
       const hit = findFurnitureAt(worldPos);
+      const indoorPot = findIndoorPotAt(worldPos);
+      if (shouldPrioritizeIndoorPot(worldPos, indoorPot, hit)) {
+        setSelectedFurnitureId(null);
+        handleWaterIndoorPot(indoorPot);
+        return;
+      }
       if (hit) {
         setSelectedFurnitureId(hit.id);
         if (hit.type === 'fridge') {
@@ -6865,6 +7605,13 @@ export default function App() {
 
         const restoredPet = loadStoredPet();
         petRef.current = restoredPet;
+        const restoredHouseTier = restoredPet.houseTier ?? loadStoredHouseTier();
+        houseTierRef.current = restoredHouseTier;
+        setHouseTier(restoredHouseTier);
+
+        const restoredRoomFloors = loadStoredRoomFloors();
+        roomFloorsRef.current = restoredRoomFloors;
+        setRoomFloors(restoredRoomFloors);
 
         const restoredFridge = loadStoredFridgeInventory();
         fridgeInventoryRef.current = restoredFridge;
@@ -6900,10 +7647,26 @@ export default function App() {
               isBroken: Boolean(item.isBroken || damage >= 100),
             };
           });
-        furnitureRef.current = restoredFurniture;
-        setFurniture(restoredFurniture);
+        const normalizedImportedFurniture =
+          restoredHouseTier === 0 &&
+          localStorage.getItem(STORAGE_KEYS.KITNET_LAYOUT_V4_FIXED) !== '1'
+            ? (() => {
+                const starterById = new Map(DEFAULT_FURNITURE.map((d) => [d.id, d]));
+                localStorage.setItem(STORAGE_KEYS.KITNET_LAYOUT_V4_FIXED, '1');
+                return restoredFurniture.map((item) => {
+                  const clean = starterById.get(item.id);
+                  if (clean && item.id.startsWith('starter-')) {
+                    return { ...item, x: clean.x, y: clean.y, rotation: clean.rotation ?? 0 };
+                  }
+                  return item;
+                });
+              })()
+            : restoredFurniture;
+        const layeredRestored = sortFurnitureLayers(normalizedImportedFurniture);
+        furnitureRef.current = layeredRestored;
+        setFurniture(layeredRestored);
 
-        const restoredPlots = loadStoredGardenPlots();
+        const restoredPlots = loadStoredGardenPlots(restoredHouseTier);
         gardenPlotsRef.current = restoredPlots;
         setGardenPlots(restoredPlots);
 
@@ -7079,6 +7842,7 @@ export default function App() {
           activeWorkReward: restoredPet.activeWorkReward,
           activeWorkXp: restoredPet.activeWorkXp,
           activeWorkLabel: restoredPet.activeWorkLabel,
+          grumpyTimer: restoredPet.grumpyTimer ?? 0,
         });
 
         cameraRef.current = {
@@ -7182,7 +7946,8 @@ export default function App() {
         FURNITURE_CATALOG[editActiveType].radius,
         furniture,
         movingFurnitureId ?? undefined,
-        editActiveType
+        editActiveType,
+        houseTier
       )
   );
   const hasFridge = furniture.some((f) => f.type === 'fridge');
@@ -7207,31 +7972,144 @@ export default function App() {
   );
   const canRedeemWish = false;
 
+  const parkMoodEmotion: PetMoodEmotion =
+    hudStats.grumpyTimer > 0 || hudStats.affinity < 20 || hudStats.hunger < 20
+      ? 'bravo'
+      : hudStats.affinity < 40 ||
+          hudStats.hygiene < 25 ||
+          hudStats.mentalEnergy < 30 ||
+          hudStats.energy < 20
+        ? 'emburrado'
+        : hudStats.affinity >= 75 &&
+            hudStats.hunger >= 50 &&
+            hudStats.energy >= 40 &&
+            hudStats.hygiene >= 40 &&
+            hudStats.mentalEnergy >= 45
+          ? 'feliz'
+          : 'neutro';
+
+  const handleParkBenchRest = () => {
+    const pet = petRef.current;
+    if (pet.state === 'WORKING') {
+      return { ok: false, notice: 'Pet trabalhando agora!', color: '#D97706' };
+    }
+    pet.secondsWithoutAttention = 0;
+    pet.energy = Math.min(100, pet.energy + 10);
+    pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 15);
+    pet.happyEyesTimer = Math.max(pet.happyEyesTimer, 2.0);
+    if (pet.grumpyTimer > 0) pet.grumpyTimer = Math.max(0, pet.grumpyTimer - 6);
+    soundFx.playPlace();
+    const msg = '🪑 Que brisa gostosa aqui no banco do parque!';
+    pet.bubbleText = msg;
+    pet.bubbleKind = 'speech';
+    pet.bubbleTimer = 4.8;
+    triggerHudBubble(msg, 'speech');
+    setHudStats((prev) => ({
+      ...prev,
+      energy: pet.energy,
+      mentalEnergy: pet.mentalEnergy,
+      mood: describePetMood(pet),
+    }));
+    persistPetSnapshot(pet);
+    return { ok: true, notice: '+10% Energia · +15% Diversão', color: '#B45309' };
+  };
+
+  const handleParkContemplateLake = () => {
+    const pet = petRef.current;
+    if (pet.state === 'WORKING') {
+      return { ok: false, notice: 'Pet trabalhando agora!', color: '#D97706' };
+    }
+    pet.secondsWithoutAttention = 0;
+    pet.inspiration = Math.min(100, pet.inspiration + 15);
+    pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 10);
+    pet.happyEyesTimer = Math.max(pet.happyEyesTimer, 2.0);
+    applyTraitGain(pet, 'curioso', 1);
+    soundFx.playWater();
+    const msg = '🌉 Olhar o lago da ponte me deu ótimas ideias!';
+    pet.bubbleText = msg;
+    pet.bubbleKind = 'speech';
+    pet.bubbleTimer = 4.8;
+    triggerHudBubble(msg, 'speech');
+    setHudStats((prev) => ({
+      ...prev,
+      inspiration: pet.inspiration,
+      mentalEnergy: pet.mentalEnergy,
+      traits: { ...pet.traits },
+      mood: describePetMood(pet),
+    }));
+    persistPetSnapshot(pet);
+    return { ok: true, notice: '+15 Inspiração · +10% Diversão', color: '#0369A1' };
+  };
+
+  const handleParkPlayTrail = () => {
+    const pet = petRef.current;
+    if (pet.state === 'WORKING') {
+      return { ok: false, notice: 'Pet trabalhando agora!', color: '#D97706' };
+    }
+    if (pet.energy < 10) {
+      return {
+        ok: false,
+        notice: '⚡ Energia baixa para correr na trilha! Descanse no banco.',
+        color: '#DC2626',
+      };
+    }
+    pet.secondsWithoutAttention = 0;
+    pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 16);
+    pet.health = Math.min(100, pet.health + 10);
+    pet.energy = Math.max(0, pet.energy - 8);
+    pet.hygiene = Math.max(0, (pet.hygiene ?? 100) - 4);
+    pet.happyEyesTimer = Math.max(pet.happyEyesTimer, 2.2);
+    applyTraitGain(pet, 'curioso', 1);
+    soundFx.playCheer();
+    const msg = '🌳 Passear na trilha verde do parque renova minhas energias!';
+    pet.bubbleText = msg;
+    pet.bubbleKind = 'speech';
+    pet.bubbleTimer = 4.8;
+    triggerHudBubble(msg, 'speech');
+    setHudStats((prev) => ({
+      ...prev,
+      mentalEnergy: pet.mentalEnergy,
+      health: pet.health,
+      energy: pet.energy,
+      hygiene: pet.hygiene,
+      traits: { ...pet.traits },
+      mood: describePetMood(pet),
+    }));
+    persistPetSnapshot(pet);
+    return {
+      ok: true,
+      notice: '+16% Diversão · +10% Saúde · -8% Energia · -4% Higiene',
+      color: '#047857',
+    };
+  };
+
   return (
     <div className="fixed inset-0 w-full h-[100dvh] overflow-hidden select-none bg-[#1E1A16]">
-      <TopHud
-        petName={hudStats.name}
-        onChangePetName={handleChangePetName}
-        coins={coins}
-        timeOfDay={timeOfDay}
-        weather={weather}
-        onCycleWeather={handleCycleWeather}
-        clockText={clockText}
-        timeScale={timeScale}
-        onChangeTimeScale={setTimeScale}
-        cameraFollowsPet={cameraFollowsPet}
-        onCenterOnPet={handleCenterOnPet}
-        galleryTotalCount={artworks.length + discoveries.length}
-        hasUnreadGallery={hasUnreadGallery}
-        onOpenGallery={handleOpenGallery}
-        onResetNewPet={handleResetForNewPet}
-        isMuted={isMuted}
-        onToggleMute={handleToggleMute}
-        volumeLevel={volumeLevel}
-        onChangeVolumeLevel={handleChangeVolumeLevel}
-        onExportSave={handleExportSave}
-        onImportSave={handleImportSave}
-      />
+      {activeScene === 'home' && (
+        <TopHud
+          petName={hudStats.name}
+          onChangePetName={handleChangePetName}
+          coins={coins}
+          timeOfDay={timeOfDay}
+          weather={weather}
+          onCycleWeather={handleCycleWeather}
+          clockText={clockText}
+          timeScale={timeScale}
+          onChangeTimeScale={setTimeScale}
+          cameraFollowsPet={cameraFollowsPet}
+          onCenterOnPet={handleCenterOnPet}
+          galleryTotalCount={artworks.length + discoveries.length}
+          hasUnreadGallery={hasUnreadGallery}
+          onOpenGallery={handleOpenGallery}
+          onResetNewPet={handleResetForNewPet}
+          isMuted={isMuted}
+          onToggleMute={handleToggleMute}
+          volumeLevel={volumeLevel}
+          onChangeVolumeLevel={handleChangeVolumeLevel}
+          onExportSave={handleExportSave}
+          onImportSave={handleImportSave}
+        />
+      )}
 
       <WishesPanel
         isOpen={wishesOpen}
@@ -7257,6 +8135,21 @@ export default function App() {
             <p className="text-sm font-display font-bold text-[#2B2520]">
               Nível {promotionBanner.level}: {promotionBanner.title} ({Math.round(promotionBanner.payMultiplier * 100)}% pagamento)
             </p>
+            {promotionBanner.level === 2 && (
+              <p className="text-[11px] font-semibold text-emerald-800 mt-0.5">
+                🏠 Planta liberada na Loja: +1 ampliação (Casa 1 Quarto).
+              </p>
+            )}
+            {promotionBanner.level === 3 && (
+              <p className="text-[11px] font-semibold text-emerald-800 mt-0.5">
+                🏠 Planta liberada na Loja: +1 nova ampliação (Cozinha Separada).
+              </p>
+            )}
+            {promotionBanner.level === 4 && (
+              <p className="text-[11px] font-semibold text-emerald-800 mt-0.5">
+                🏠 Planta completa liberada na Loja: os 3 últimos pedaços (Casa Grande)!
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -7369,30 +8262,48 @@ export default function App() {
         </div>
       )}
 
-      <canvas
-        ref={canvasRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onPointerLeave={() => {
-          hoverWorldRef.current = null;
-          hoveredFurnitureIdRef.current = null;
-          hoveredPlotIdRef.current = null;
-          hoveredGateRef.current = false;
-          hoveredPondRef.current = false;
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          cancelPlacementOrSeed();
-        }}
-        onWheel={handleWheel}
-        className={`w-full h-full block touch-none ${
-          placingType || movingFurnitureId || activeSeedToPlant
-            ? 'cursor-crosshair'
-            : 'cursor-grab active:cursor-grabbing'
-        }`}
-      />
+      {activeScene === 'park' ? (
+        <ParkScene
+          petName={hudStats.name}
+          appearance={petRef.current.appearance}
+          moodEmotion={parkMoodEmotion}
+          bubbleText={null}
+          energy={hudStats.energy}
+          hasFishingKit={hasFishingKit}
+          isWorking={hudStats.state === 'WORKING'}
+          onBackHome={() => setActiveScene('home')}
+          onOpenCityMap={() => setCityMapOpen(true)}
+          onBenchRest={handleParkBenchRest}
+          onContemplateLake={handleParkContemplateLake}
+          onPlayGreenTrail={handleParkPlayTrail}
+          onOpenFishingFromPark={() => startLakeFishing({ x: 1142.5, y: 262.5 })}
+        />
+      ) : (
+        <canvas
+          ref={canvasRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onPointerLeave={() => {
+            hoverWorldRef.current = null;
+            hoveredFurnitureIdRef.current = null;
+            hoveredPlotIdRef.current = null;
+            hoveredGateRef.current = false;
+            hoveredPondRef.current = false;
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            cancelPlacementOrSeed();
+          }}
+          onWheel={handleWheel}
+          className={`w-full h-full block touch-none ${
+            placingType || movingFurnitureId || activeSeedToPlant
+              ? 'cursor-crosshair'
+              : 'cursor-grab active:cursor-grabbing'
+          }`}
+        />
+      )}
 
       <ChatDrawer
         isOpen={chatOpen}
@@ -7432,6 +8343,7 @@ export default function App() {
         petAppearance={petRef.current.appearance}
         petState={hudStats.state}
         petAffinity={hudStats.affinity}
+        petGrumpyTimer={hudStats.grumpyTimer}
         hunger={hudStats.hunger}
         energy={hudStats.energy}
         hygiene={hudStats.hygiene}
@@ -7508,7 +8420,6 @@ export default function App() {
           setShopInitialTab(tab);
           setShopOpen(true);
         }}
-        onOpenWorkGate={() => setWorkGateOpen(true)}
         onToggleWishes={() => setWishesOpen((o) => !o)}
         onOpenProfile={() => setProfileOpen(true)}
         cameraFollowsPet={cameraFollowsPet}
@@ -7556,6 +8467,9 @@ export default function App() {
         initialTab={shopInitialTab}
         onClose={() => setShopOpen(false)}
         coins={coins}
+        careerLevel={hudStats.careerLevel}
+        houseTier={houseTier}
+        roomFloors={roomFloors}
         hasFridge={hasFridge}
         fridgeInventory={fridgeInventory}
         hasGardeningKit={hasGardeningKit}
@@ -7584,6 +8498,9 @@ export default function App() {
         onEquipAccessory={handleEquipAccessory}
         onBuyEspresso={handleBuyEspresso}
         onRedeemHappinessReward={handleRedeemHappinessReward}
+        onUpgradeHouse={handleUpgradeHouse}
+        onApplyRoomFloor={handleApplyRoomFloor}
+        onEnterArrangeMode={handleEnterArrangeMode}
       />
 
       <FridgeModal
@@ -7667,7 +8584,7 @@ export default function App() {
         onChooseFish={() => startLakeFishing({ x: 1142.5, y: 262.5 })}
         onOpenFishingShop={() => {
           setLakeActionOpen(false);
-          setShopInitialTab('minigames');
+          setShopInitialTab('garden_fishing');
           setShopOpen(true);
         }}
       />
@@ -7683,6 +8600,8 @@ export default function App() {
       <WorkGateModal
         isOpen={workGateOpen}
         onClose={() => setWorkGateOpen(false)}
+        workContext={workContext}
+        onChangeWorkContext={setWorkContext}
         petName={hudStats.name}
         hunger={hudStats.hunger}
         energy={hudStats.energy}
@@ -7706,6 +8625,87 @@ export default function App() {
         onStartQuickGig={handleStartQuickGig}
         onAbandonWorkEarly={handleAbandonWorkEarly}
       />
+
+      <CityMapModal
+        isOpen={cityMapOpen}
+        onClose={() => setCityMapOpen(false)}
+        petName={hudStats.name}
+        isWorking={hudStats.state === 'WORKING'}
+        hasGardeningKit={hasGardeningKit}
+        hasFishingKit={hasFishingKit}
+        onGoHome={() => {
+          setCityMapOpen(false);
+          setActiveScene('home');
+        }}
+        onEnterPark={() => {
+          setCityMapOpen(false);
+          setSelectedFurnitureId(null);
+          setActiveScene('park');
+        }}
+        onOpenShopTab={(tab) => {
+          setCityMapOpen(false);
+          setShopInitialTab(tab);
+          setShopOpen(true);
+        }}
+        onOpenWorkContext={(ctx) => {
+          setCityMapOpen(false);
+          setWorkContext(ctx);
+          setWorkGateOpen(true);
+        }}
+      />
+
+      {gateChoiceOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-[#1B1612]/60 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Portão do Quintal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setGateChoiceOpen(false);
+          }}
+        >
+          <div className="w-full max-w-sm bg-[#FAF7F2] border border-[#DFD5C5] rounded-3xl shadow-2xl p-5 space-y-3.5">
+            <div className="text-center space-y-1">
+              <h3 className="font-display font-bold text-lg text-[#2B2520]">
+                🚪 Portão do Bairro
+              </h3>
+              <p className="text-xs text-[#6C6054]">
+                Para onde você quer ir com <strong>{hudStats.name}</strong>?
+              </p>
+            </div>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setGateChoiceOpen(false);
+                  setCityMapOpen(true);
+                }}
+                className="w-full py-3 px-4 rounded-2xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 transition-colors cursor-pointer shadow-xs"
+              >
+                🗺️ Abrir Minimapa da Cidade
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGateChoiceOpen(false);
+                  setWorkContext('all');
+                  setWorkGateOpen(true);
+                }}
+                className="w-full py-3 px-4 rounded-2xl bg-amber-600 text-white text-sm font-bold hover:bg-amber-700 transition-colors cursor-pointer shadow-xs"
+              >
+                💼 Trabalho &amp; Bicos Rápidos
+              </button>
+              <button
+                type="button"
+                onClick={() => setGateChoiceOpen(false)}
+                className="w-full py-2 px-4 rounded-xl bg-[#EFE8DC] text-[#5C5044] text-xs font-semibold hover:bg-[#E5DDD0] cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <QuickGigMinigameModal
         isOpen={quickGigOpen}
@@ -7816,6 +8816,91 @@ export default function App() {
         onAskPermission={handleAskDiaryPermission}
         onSneakRead={handleSneakReadDiary}
       />
+
+      {debugModalOpen && (
+        <div
+          className="fixed inset-0 z-[95] bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setDebugModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-[#FAF7F2] border-2 border-[#D9CBB8] rounded-3xl shadow-2xl p-4 space-y-3 text-[#2B2520]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[#E5DDD0] pb-2.5">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                  Painel Oculto
+                </p>
+                <h2 className="font-display font-bold text-base text-[#2B2520]">
+                  🛠️ Modo Teste / Debug
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDebugModalOpen(false)}
+                className="px-2.5 py-1 rounded-xl bg-[#EFE8DC] text-[#4A4036] text-xs font-bold hover:bg-[#E5DDD0] cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+
+            <div className="bg-[#F3ECE1] rounded-2xl px-3 py-2 text-[11px] text-[#5C5044] flex items-center justify-between">
+              <span>
+                🪙 <strong>{coins.toLocaleString('pt-BR')}</strong>
+              </span>
+              <span>
+                ⭐ Carreira <strong>Nv. {hudStats.careerLevel}</strong>
+              </span>
+              <span>
+                🏠 Casa <strong>Nv. {houseTier + 1}</strong>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDebugAddCoins(1000)}
+                  className="px-3 py-2.5 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition-colors cursor-pointer"
+                >
+                  🪙 +1.000 Moedas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDebugAddCoins(10000)}
+                  className="px-3 py-2.5 rounded-xl bg-amber-700 text-white text-xs font-bold hover:bg-amber-800 transition-colors cursor-pointer"
+                >
+                  💰 +10.000 Moedas
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleDebugLevelUp}
+                className="w-full px-3 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors cursor-pointer"
+              >
+                ⬆️ +1 Nível do Pet / XP
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDebugRestoreAllNeeds}
+                className="w-full px-3 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-bold hover:bg-sky-700 transition-colors cursor-pointer"
+              >
+                💖 Restaurar Todas as Necessidades (100%)
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDebugAdvanceTimeAndCooldowns}
+                className="w-full px-3 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 transition-colors cursor-pointer"
+              >
+                ⏩ Avançar Tempo / Resetar Cooldowns
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

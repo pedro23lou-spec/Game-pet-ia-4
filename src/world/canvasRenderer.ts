@@ -1,7 +1,10 @@
 import type {
   ArtworkEntry,
+  FloorStyleId,
   FurnitureType,
   GardenPlot,
+  HouseFloorMap,
+  HouseTier,
   PetAppearance,
   PetState,
   PlacedFurniture,
@@ -13,7 +16,13 @@ import type {
 import {
   canPlaceFurniture,
   DEFAULT_APPEARANCE,
+  DEFAULT_ROOM_FLOORS,
   FURNITURE_CATALOG,
+  getHouseBounds,
+  getHouseIndoorPots,
+  getWallsForTier,
+  getWindowsForTier,
+  getZonesForTier,
   isBathFurniture,
   isIndoorOnlyFurniture,
   isNaturalYardDecor,
@@ -24,11 +33,9 @@ import {
   NAV_ROWS,
   snapToGridCenter,
   STATIC_OBSTACLES,
-  WALLS,
   WORK_GATE,
   WORLD_HEIGHT,
   WORLD_WIDTH,
-  ZONES,
 } from './mapData';
 import {
   isBlockedByUtilityCut,
@@ -89,17 +96,45 @@ export interface RenderOptions {
   selectedFurnitureId: string | null;
   dirtyDishes?: number;
   utilitiesCut?: boolean;
+  houseTier?: HouseTier;
+  roomFloors?: HouseFloorMap;
   artworks?: ArtworkEntry[];
   notices: FloatingNotice[];
   hearts: HeartParticle[];
 }
 
-const HUNG_ART_SLOTS: ReadonlyArray<{ x: number; y: number }> = [
-  { x: 148, y: 488 },
-  { x: 396, y: 488 },
-  { x: 268, y: 92 },
-  { x: 510, y: 488 },
-];
+function getHungArtSlotsForTier(houseTier: HouseTier): ReadonlyArray<{ x: number; y: number }> {
+  if (houseTier === 0) {
+    return [
+      { x: 420, y: 412 },
+      { x: 560, y: 412 },
+      { x: 640, y: 412 },
+      { x: 780, y: 412 },
+    ];
+  }
+  if (houseTier === 1) {
+    return [
+      { x: 220, y: 372 },
+      { x: 520, y: 372 },
+      { x: 680, y: 372 },
+      { x: 240, y: 720 },
+    ];
+  }
+  if (houseTier === 2) {
+    return [
+      { x: 165, y: 488 },
+      { x: 495, y: 488 },
+      { x: 268, y: 132 },
+      { x: 625, y: 132 },
+    ];
+  }
+  return [
+    { x: 148, y: 488 },
+    { x: 396, y: 488 },
+    { x: 268, y: 92 },
+    { x: 510, y: 488 },
+  ];
+}
 
 const svgArtImageCache = new Map<string, { img: HTMLImageElement; ready: boolean; failed: boolean }>();
 
@@ -127,13 +162,18 @@ function getArtworkImage(art: ArtworkEntry): HTMLImageElement | null {
   return null;
 }
 
-function drawHungArtworks(ctx: CanvasRenderingContext2D, artworks: ArtworkEntry[]): void {
-  const hung = artworks.filter((a) => a.hungOnWall).slice(0, HUNG_ART_SLOTS.length);
+function drawHungArtworks(
+  ctx: CanvasRenderingContext2D,
+  artworks: ArtworkEntry[],
+  houseTier: HouseTier = 0
+): void {
+  const slots = getHungArtSlotsForTier(houseTier);
+  const hung = artworks.filter((a) => a.hungOnWall).slice(0, slots.length);
   if (hung.length === 0) return;
 
   for (let i = 0; i < hung.length; i++) {
     const art = hung[i];
-    const slot = HUNG_ART_SLOTS[i];
+    const slot = slots[i];
     const frameW = 40;
     const frameH = 38;
     const fx = slot.x - frameW / 2;
@@ -211,14 +251,208 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function drawFloors(ctx: CanvasRenderingContext2D): void {
+function shiftHexColor(hex: string, delta: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return hex;
+  const num = Number.parseInt(clean, 16);
+  if (Number.isNaN(num)) return hex;
+  const r = Math.max(0, Math.min(255, ((num >> 16) & 255) + delta));
+  const g = Math.max(0, Math.min(255, ((num >> 8) & 255) + delta));
+  const b = Math.max(0, Math.min(255, (num & 255) + delta));
+  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
+}
+
+function getHexLuminance(hex: string): number {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return 180;
+  const num = Number.parseInt(clean, 16);
+  if (Number.isNaN(num)) return 180;
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+function drawStyledFloorRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  style: FloorStyleId,
+  color: string
+): void {
+  const lum = getHexLuminance(color);
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, w, h);
+
+  if (style === 'taco') {
+    const plankH = 26;
+    const alt = shiftHexColor(color, -7);
+    const seam = shiftHexColor(color, -34);
+    for (let row = 0, py = y; py < y + h; row++, py += plankH) {
+      if (row % 2 === 1) {
+        ctx.fillStyle = alt;
+        ctx.fillRect(x, py, w, plankH);
+      }
+      ctx.strokeStyle = seam;
+      ctx.globalAlpha = 0.34;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(x, py);
+      ctx.lineTo(x + w, py);
+      ctx.stroke();
+      const offset = (row % 2) * 52;
+      for (let px = x + offset; px < x + w; px += 104) {
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px, py + plankH);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+  } else if (style === 'porcelanato') {
+    const tile = 40;
+    const alt = shiftHexColor(color, -8);
+    const grout = shiftHexColor(color, -28);
+    for (let row = 0, ty = y; ty < y + h; row++, ty += tile) {
+      for (let col = 0, tx = x; tx < x + w; col++, tx += tile) {
+        if ((row + col) % 2 === 1) {
+          ctx.fillStyle = alt;
+          ctx.fillRect(tx, ty, tile, tile);
+        }
+        // Soft glossy corner reflection
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+        ctx.fillRect(tx + 3, ty + 3, tile - 14, 4);
+      }
+    }
+    ctx.strokeStyle = grout;
+    ctx.globalAlpha = 0.38;
+    ctx.lineWidth = 1;
+    for (let ty = y; ty <= y + h; ty += tile) {
+      ctx.beginPath();
+      ctx.moveTo(x, ty);
+      ctx.lineTo(x + w, ty);
+      ctx.stroke();
+    }
+    for (let tx = x; tx <= x + w; tx += tile) {
+      ctx.beginPath();
+      ctx.moveTo(tx, y);
+      ctx.lineTo(tx, y + h);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  } else if (style === 'marmore') {
+    const slab = 64;
+    const veinColor = lum < 110 ? shiftHexColor(color, 36) : shiftHexColor(color, -28);
+    ctx.strokeStyle = veinColor;
+    ctx.lineWidth = 1.4;
+    ctx.globalAlpha = 0.28;
+    for (let row = 0, sy = y; sy < y + h; row++, sy += slab) {
+      for (let col = 0, sx = x; sx < x + w; col++, sx += slab) {
+        ctx.beginPath();
+        ctx.moveTo(sx + ((row * 17) % 18), sy + 6);
+        ctx.bezierCurveTo(
+          sx + slab * 0.35,
+          sy + slab * 0.45,
+          sx + slab * 0.65,
+          sy + slab * 0.55,
+          sx + slab - 6,
+          sy + slab - ((col * 13) % 16)
+        );
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 0.22;
+    ctx.strokeStyle = shiftHexColor(color, lum < 110 ? 22 : -22);
+    ctx.lineWidth = 1;
+    for (let sy = y; sy <= y + h; sy += slab) {
+      ctx.beginPath();
+      ctx.moveTo(x, sy);
+      ctx.lineTo(x + w, sy);
+      ctx.stroke();
+    }
+    for (let sx = x; sx <= x + w; sx += slab) {
+      ctx.beginPath();
+      ctx.moveTo(sx, y);
+      ctx.lineTo(sx, y + h);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  } else if (style === 'xadrez') {
+    const tile = 36;
+    const altColor = lum > 210 ? shiftHexColor(color, -45) : '#F7F3EA';
+    for (let row = 0, ty = y; ty < y + h; row++, ty += tile) {
+      for (let col = 0, tx = x; tx < x + w; col++, tx += tile) {
+        ctx.fillStyle = (row + col) % 2 === 0 ? color : altColor;
+        ctx.fillRect(tx, ty, tile, tile);
+      }
+    }
+    ctx.strokeStyle = 'rgba(40, 32, 24, 0.14)';
+    ctx.lineWidth = 1;
+    for (let ty = y; ty <= y + h; ty += tile) {
+      ctx.beginPath();
+      ctx.moveTo(x, ty);
+      ctx.lineTo(x + w, ty);
+      ctx.stroke();
+    }
+    for (let tx = x; tx <= x + w; tx += tile) {
+      ctx.beginPath();
+      ctx.moveTo(tx, y);
+      ctx.lineTo(tx, y + h);
+      ctx.stroke();
+    }
+  } else if (style === 'cimento') {
+    const patchA = shiftHexColor(color, -10);
+    const patchB = shiftHexColor(color, 10);
+    for (let i = 0; i < 24; i++) {
+      const px = x + ((i * 97) % Math.max(40, w - 20));
+      const py = y + ((i * 131) % Math.max(40, h - 20));
+      ctx.fillStyle = i % 2 === 0 ? patchA : patchB;
+      ctx.globalAlpha = 0.28;
+      ctx.beginPath();
+      ctx.ellipse(px, py, 24 + (i % 16), 14 + (i % 10), i * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 0.25;
+    ctx.fillStyle = shiftHexColor(color, -32);
+    for (let i = 0; i < 40; i++) {
+      const sx = x + ((i * 67 + 13) % Math.max(20, w));
+      const sy = y + ((i * 89 + 7) % Math.max(20, h));
+      ctx.fillRect(sx, sy, 2, 2);
+    }
+    ctx.globalAlpha = 1;
+  } else if (style === 'carpete') {
+    const weave = lum < 110 ? 'rgba(255,255,255,0.08)' : 'rgba(60,40,20,0.07)';
+    ctx.fillStyle = weave;
+    for (let py = y + 4; py < y + h; py += 8) {
+      for (let px = x + ((py / 8) % 2) * 4; px < x + w; px += 8) {
+        ctx.fillRect(px, py, 2, 2);
+      }
+    }
+    ctx.strokeStyle = shiftHexColor(color, -20);
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x + 8, y + 8, Math.max(8, w - 16), Math.max(8, h - 16));
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawFloors(
+  ctx: CanvasRenderingContext2D,
+  houseTier: HouseTier = 0,
+  roomFloors?: HouseFloorMap
+): void {
+  const hb = getHouseBounds(houseTier);
   ctx.fillStyle = '#96C177';
   ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
   for (let i = 0; i < 42; i++) {
     const gx = ((i * 197 + 53) % (WORLD_WIDTH - 80)) + 40;
     const gy = ((i * 313 + 79) % (WORLD_HEIGHT - 80)) + 40;
-    if (gx > 75 && gx < 865 && gy > 75 && gy < 925) continue;
+    if (gx > hb.x - 10 && gx < hb.x + hb.w + 15 && gy > hb.y - 10 && gy < hb.y + hb.h + 15) {
+      continue;
+    }
     if (gx > 1045 && gx < 1240 && gy > 185 && gy < 340) continue;
     if (gx > 910 && gx < 1280 && gy > 700 && gy < 820) continue;
 
@@ -259,12 +493,14 @@ function drawFloors(ctx: CanvasRenderingContext2D): void {
     }
   }
 
-  // House foundation shadow
+  // House foundation shadow matching active floor plan footprint
   ctx.fillStyle = 'rgba(30, 25, 20, 0.16)';
-  drawRoundedRect(ctx, 80, 82, 796, 858, 10);
+  drawRoundedRect(ctx, hb.x, hb.y + 2, hb.w + 16, hb.h + 18, 10);
   ctx.fill();
 
-  for (const zone of ZONES) {
+  const zones = getZonesForTier(houseTier);
+  const floors = roomFloors ?? DEFAULT_ROOM_FLOORS;
+  for (const zone of zones) {
     if (zone.floor === 'grass') continue;
 
     ctx.save();
@@ -272,90 +508,17 @@ function drawFloors(ctx: CanvasRenderingContext2D): void {
     ctx.rect(zone.x, zone.y, zone.w, zone.h);
     ctx.clip();
 
-    if (zone.floor === 'wood-cozy') {
-      ctx.fillStyle = '#E5CCA8';
+    const cfg = zone.roomId ? floors[zone.roomId] ?? DEFAULT_ROOM_FLOORS[zone.roomId] : null;
+    if (cfg) {
+      drawStyledFloorRect(ctx, zone.x, zone.y, zone.w, zone.h, cfg.style, cfg.color);
+    } else {
+      drawStyledFloorRect(ctx, zone.x, zone.y, zone.w, zone.h, 'taco', '#D9B689');
+    }
+
+    // Subtle Atelier/Office corner badge in Tier 3 Quarto 2
+    if (houseTier === 3 && zone.roomId === 'bedroom2') {
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.08)';
       ctx.fillRect(zone.x, zone.y, zone.w, zone.h);
-      const plankH = 28;
-      ctx.strokeStyle = 'rgba(148, 107, 62, 0.22)';
-      ctx.lineWidth = 1.2;
-      for (let py = zone.y; py < zone.y + zone.h; py += plankH) {
-        ctx.beginPath();
-        ctx.moveTo(zone.x, py);
-        ctx.lineTo(zone.x + zone.w, py);
-        ctx.stroke();
-        const offset = ((py / plankH) % 2) * 55;
-        for (let px = zone.x + offset; px < zone.x + zone.w; px += 110) {
-          ctx.beginPath();
-          ctx.moveTo(px, py);
-          ctx.lineTo(px, py + plankH);
-          ctx.stroke();
-        }
-      }
-    } else if (zone.floor === 'wood-warm') {
-      ctx.fillStyle = '#D9B689';
-      ctx.fillRect(zone.x, zone.y, zone.w, zone.h);
-      const plankH = 30;
-      ctx.strokeStyle = 'rgba(122, 82, 42, 0.22)';
-      ctx.lineWidth = 1.2;
-      for (let py = zone.y; py < zone.y + zone.h; py += plankH) {
-        ctx.beginPath();
-        ctx.moveTo(zone.x, py);
-        ctx.lineTo(zone.x + zone.w, py);
-        ctx.stroke();
-        const offset = ((py / plankH) % 2) * 65;
-        for (let px = zone.x + offset; px < zone.x + zone.w; px += 130) {
-          ctx.beginPath();
-          ctx.moveTo(px, py);
-          ctx.lineTo(px, py + plankH);
-          ctx.stroke();
-        }
-      }
-    } else if (zone.floor === 'tile-kitchen') {
-      const tile = 40;
-      for (let ty = zone.y; ty < zone.y + zone.h; ty += tile) {
-        for (let tx = zone.x; tx < zone.x + zone.w; tx += tile) {
-          const isAlt = ((tx / tile + ty / tile) | 0) % 2 === 0;
-          ctx.fillStyle = isAlt ? '#F4EFE6' : '#E2E9DD';
-          ctx.fillRect(tx, ty, tile, tile);
-        }
-      }
-      ctx.strokeStyle = 'rgba(155, 148, 136, 0.28)';
-      ctx.lineWidth = 1;
-      for (let ty = zone.y; ty <= zone.y + zone.h; ty += tile) {
-        ctx.beginPath();
-        ctx.moveTo(zone.x, ty);
-        ctx.lineTo(zone.x + zone.w, ty);
-        ctx.stroke();
-      }
-      for (let tx = zone.x; tx <= zone.x + zone.w; tx += tile) {
-        ctx.beginPath();
-        ctx.moveTo(tx, zone.y);
-        ctx.lineTo(tx, zone.y + zone.h);
-        ctx.stroke();
-      }
-    } else if (zone.floor === 'tile-bathroom') {
-      const tile = 32;
-      for (let ty = zone.y; ty < zone.y + zone.h; ty += tile) {
-        for (let tx = zone.x; tx < zone.x + zone.w; tx += tile) {
-          const isAlt = ((Math.floor((tx - zone.x) / tile) + Math.floor((ty - zone.y) / tile)) % 2) === 0;
-          ctx.fillStyle = isAlt ? '#F4FAFD' : '#E3F1F7';
-          ctx.fillRect(tx, ty, tile, tile);
-        }
-      }
-      ctx.strokeStyle = 'rgba(128, 165, 186, 0.30)';
-      ctx.lineWidth = 1;
-      for (let ty = zone.y; ty <= zone.y + zone.h; ty += tile) {
-        ctx.beginPath();
-        ctx.moveTo(zone.x, ty);
-        ctx.lineTo(zone.x + zone.w, ty);
-        ctx.stroke();
-      }
-      for (let tx = zone.x; tx <= zone.x + zone.w; tx += tile) {
-        ctx.beginPath();
-        ctx.moveTo(tx, zone.y);
-        ctx.lineTo(tx, zone.y + zone.h);
-        ctx.stroke();
-      }
     }
 
     ctx.restore();
@@ -619,7 +782,8 @@ function drawStaticProps(
   timeSec: number,
   hoveredPond = false,
   lakeCooldownMs = 0,
-  pondSplashActive = false
+  pondSplashActive = false,
+  houseTier: HouseTier = 0
 ): void {
   for (const obs of STATIC_OBSTACLES) {
     if (obs.kind === 'pond') {
@@ -702,10 +866,7 @@ function drawStaticProps(
     }
   }
 
-  const plants = [
-    { x: 118, y: 520 },
-    { x: 568, y: 520 },
-  ];
+  const plants = getHouseIndoorPots(houseTier);
   for (const p of plants) {
     const isOutdoor = p.x > 870;
     const swayRot = Math.sin(timeSec * (isOutdoor ? 2.1 : 1.1) + p.x * 0.03) * (isOutdoor ? 0.085 : 0.025);
@@ -737,23 +898,20 @@ function drawStaticProps(
   }
 }
 
-function drawWalls(ctx: CanvasRenderingContext2D): void {
+function drawWalls(ctx: CanvasRenderingContext2D, houseTier: HouseTier = 0): void {
+  const walls = getWallsForTier(houseTier);
   ctx.fillStyle = 'rgba(35, 25, 15, 0.16)';
-  for (const w of WALLS) {
+  for (const w of walls) {
     ctx.fillRect(w.x + 4, w.y + 6, w.w, w.h);
   }
-  for (const w of WALLS) {
+  for (const w of walls) {
     ctx.fillStyle = '#EFE8DC';
     ctx.fillRect(w.x, w.y, w.w, w.h);
     ctx.strokeStyle = '#B9AD99';
     ctx.lineWidth = 2;
     ctx.strokeRect(w.x, w.y, w.w, w.h);
   }
-  const windows = [
-    { x: 210, y: 74, w: 96, h: 16 },
-    { x: 610, y: 74, w: 110, h: 16 },
-    { x: 74, y: 690, w: 16, h: 96 },
-  ];
+  const windows = getWindowsForTier(houseTier);
   for (const win of windows) {
     ctx.fillStyle = '#B8E1F4';
     ctx.fillRect(win.x, win.y, win.w, win.h);
@@ -2076,25 +2234,36 @@ function drawPlacementGrid(
   furniture: PlacedFurniture[],
   movingId: string | null | undefined,
   draftPos: Vec2 | null | undefined,
-  hoverWorldPos: Vec2 | null
+  hoverWorldPos: Vec2 | null,
+  houseTier: HouseTier = 0
 ): void {
   const radius = FURNITURE_CATALOG[activeType].radius;
   const bathOnly = isBathFurniture(activeType);
   const yardOnly = isYardOnlyFurniture(activeType);
   const indoorOnly = isIndoorOnlyFurniture(activeType);
+  const hb = getHouseBounds(houseTier);
   const cellsToDraw = new Set<string>();
 
   if (yardOnly) {
     // Full yard grid for outdoor grass, pebbles, flowers, bushes & yard minigames
     for (let row = 2; row <= 22; row++) {
-      for (let col = 22; col <= 32; col++) {
-        cellsToDraw.add(`${col},${row}`);
+      for (let col = 2; col <= 32; col++) {
+        const cx = col * NAV_CELL_SIZE + NAV_CELL_SIZE / 2;
+        const cy = row * NAV_CELL_SIZE + NAV_CELL_SIZE / 2;
+        const inHouse = cx >= hb.x && cx <= hb.x + hb.w && cy >= hb.y && cy <= hb.y + hb.h;
+        if (!inHouse) {
+          cellsToDraw.add(`${col},${row}`);
+        }
       }
     }
   } else {
-    // All indoor room tiles (Quarto, Cozinha, Sala de Estar, Banheiro)
-    for (let row = 2; row <= 22; row++) {
-      for (let col = 2; col <= 20; col++) {
+    // Active indoor room tiles matching current house expansion tier
+    const minCol = Math.max(2, Math.floor(hb.x / NAV_CELL_SIZE));
+    const maxCol = Math.min(20, Math.floor((hb.x + hb.w) / NAV_CELL_SIZE));
+    const minRow = Math.max(2, Math.floor(hb.y / NAV_CELL_SIZE));
+    const maxRow = 22;
+    for (let row = minRow; row <= maxRow; row++) {
+      for (let col = minCol; col <= maxCol; col++) {
         cellsToDraw.add(`${col},${row}`);
       }
     }
@@ -2104,7 +2273,7 @@ function drawPlacementGrid(
   if (!bathOnly && !yardOnly && !indoorOnly && !isRugFurniture(activeType)) {
     const yardAnchors = [draftPos, hoverWorldPos].filter((p): p is Vec2 => Boolean(p));
     for (const anchor of yardAnchors) {
-      if (anchor.x >= 840) {
+      if (anchor.x >= 840 || anchor.x < hb.x || anchor.y < hb.y) {
         const snapped = snapToGridCenter(anchor.x, anchor.y);
         const ac = Math.floor(snapped.x / NAV_CELL_SIZE);
         const ar = Math.floor(snapped.y / NAV_CELL_SIZE);
@@ -2137,7 +2306,8 @@ function drawPlacementGrid(
       radius,
       furniture,
       movingId ?? undefined,
-      activeType
+      activeType,
+      houseTier
     );
 
     ctx.fillStyle = valid ? 'rgba(16, 185, 129, 0.18)' : 'rgba(239, 68, 68, 0.18)';
@@ -2168,7 +2338,8 @@ function drawPlacementGrid(
       radius,
       furniture,
       movingId ?? undefined,
-      activeType
+      activeType,
+      houseTier
     );
     const dx = draftSnap.x - NAV_CELL_SIZE / 2;
     const dy = draftSnap.y - NAV_CELL_SIZE / 2;
@@ -2198,6 +2369,8 @@ function wrapTextLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: nu
   return lines;
 }
 
+export type PetMoodEmotion = 'feliz' | 'neutro' | 'emburrado' | 'bravo';
+
 export interface DrawPetCharacterOptions {
   ctx: CanvasRenderingContext2D;
   x: number;
@@ -2214,6 +2387,7 @@ export interface DrawPetCharacterOptions {
   isHappyEyes?: boolean;
   isComplaining?: boolean;
   isGrumpy?: boolean;
+  moodEmotion?: PetMoodEmotion;
   isBlinking?: boolean;
   isLookingAtScreen?: boolean;
   lookX?: number;
@@ -2237,11 +2411,15 @@ export function drawPetCharacter(opts: DrawPetCharacterOptions): void {
     isHappyEyes = false,
     isComplaining = false,
     isGrumpy = false,
+    moodEmotion,
     isBlinking = false,
     isLookingAtScreen = false,
     lookX = 0,
     lookY = 0,
   } = opts;
+  const effectiveAngry = moodEmotion === 'bravo';
+  const effectiveGrumpy = isGrumpy || moodEmotion === 'emburrado' || effectiveAngry;
+  const effectiveHappy = isHappyEyes || moodEmotion === 'feliz';
 
   const app = appearance ?? DEFAULT_APPEARANCE;
   const accent = app.accentColor || app.secondaryColor || '#E07A5F';
@@ -2566,7 +2744,12 @@ export function drawPetCharacter(opts: DrawPetCharacterOptions): void {
 
   // Cheeks
   if (!isRobot) {
-    ctx.fillStyle = isComplaining ? 'rgba(239, 68, 68, 0.32)' : 'rgba(244, 114, 182, 0.32)';
+    ctx.fillStyle =
+      effectiveAngry || isComplaining
+        ? 'rgba(239, 68, 68, 0.42)'
+        : effectiveHappy
+          ? 'rgba(244, 114, 182, 0.42)'
+          : 'rgba(244, 114, 182, 0.28)';
     ctx.beginPath();
     ctx.arc(faceX - 11, faceY + 2, 3.8, 0, Math.PI * 2);
     ctx.arc(faceX + 11, faceY + 2, 3.8, 0, Math.PI * 2);
@@ -2584,7 +2767,7 @@ export function drawPetCharacter(opts: DrawPetCharacterOptions): void {
     ctx.strokeStyle = '#475569';
     ctx.lineWidth = 1.5;
     ctx.stroke();
-    ctx.fillStyle = isGrumpy ? '#EF4444' : eyeColor === '#2B1B12' ? '#38BDF8' : eyeColor;
+    ctx.fillStyle = effectiveGrumpy ? '#EF4444' : eyeColor === '#2B1B12' ? '#38BDF8' : eyeColor;
     const vx = isLookingAtScreen ? 0 : lookX * 2.2;
     ctx.beginPath();
     ctx.arc(leftEyeX + vx, eyeY, 2.7, 0, Math.PI * 2);
@@ -2600,7 +2783,7 @@ export function drawPetCharacter(opts: DrawPetCharacterOptions): void {
     ctx.beginPath();
     ctx.arc(rightEyeX, eyeY + 1, 3.5, 0.15, Math.PI - 0.15);
     ctx.stroke();
-  } else if (isEating || isCalling || isHappyEyes) {
+  } else if (isEating || isCalling || (effectiveHappy && !effectiveGrumpy)) {
     ctx.strokeStyle = '#2B1B12';
     ctx.lineWidth = 2.3;
     ctx.lineCap = 'round';
@@ -2648,15 +2831,15 @@ export function drawPetCharacter(opts: DrawPetCharacterOptions): void {
       }
     }
 
-    if (isGrumpy) {
-      ctx.strokeStyle = '#2B1B12';
-      ctx.lineWidth = 2.2;
+    if (effectiveGrumpy) {
+      ctx.strokeStyle = effectiveAngry ? '#7F1D1D' : '#2B1B12';
+      ctx.lineWidth = effectiveAngry ? 2.6 : 2.2;
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(leftEyeX - 4, eyeY - 6.5);
-      ctx.lineTo(leftEyeX + 3, eyeY - 4);
-      ctx.moveTo(rightEyeX + 4, eyeY - 6.5);
-      ctx.lineTo(rightEyeX - 3, eyeY - 4);
+      ctx.moveTo(leftEyeX - 4.2, eyeY - (effectiveAngry ? 7.2 : 6.2));
+      ctx.lineTo(leftEyeX + 3.2, eyeY - (effectiveAngry ? 3.2 : 4.2));
+      ctx.moveTo(rightEyeX + 4.2, eyeY - (effectiveAngry ? 7.2 : 6.2));
+      ctx.lineTo(rightEyeX - 3.2, eyeY - (effectiveAngry ? 3.2 : 4.2));
       ctx.stroke();
     }
   }
@@ -2718,7 +2901,12 @@ export function drawPetCharacter(opts: DrawPetCharacterOptions): void {
     ctx.strokeStyle = '#2B1B12';
     ctx.lineWidth = 2;
     ctx.lineCap = 'round';
-    if (isGrumpy) {
+    if (effectiveAngry) {
+      ctx.beginPath();
+      ctx.moveTo(faceX - 4.5, mouthY + 3.5);
+      ctx.quadraticCurveTo(faceX, mouthY - 0.5, faceX + 4.5, mouthY + 3.5);
+      ctx.stroke();
+    } else if (effectiveGrumpy) {
       ctx.beginPath();
       ctx.arc(faceX, mouthY + 3.5, 3.8, Math.PI + 0.35, -0.35);
       ctx.stroke();
@@ -2875,6 +3063,18 @@ function drawPet(ctx: CanvasRenderingContext2D, pet: PetState, timeSec: number):
   const isHappyEyes = (pet.happyEyesTimer ?? 0) > 0 || isBathing;
   const isComplaining = pet.state === 'HUNGRY_COMPLAINT' || pet.hunger < 35;
   const isDirty = (pet.hygiene ?? 100) < 30;
+  const moodEmotion: PetMoodEmotion =
+    pet.grumpyTimer > 0 || pet.affinity < 20 || pet.hunger < 20
+      ? 'bravo'
+      : pet.affinity < 40 || isDirty || pet.mentalEnergy < 30 || pet.energy < 20
+        ? 'emburrado'
+        : pet.affinity >= 75 &&
+            pet.hunger >= 50 &&
+            pet.energy >= 40 &&
+            (pet.hygiene ?? 100) >= 40 &&
+            pet.mentalEnergy >= 45
+          ? 'feliz'
+          : 'neutro';
 
   drawPetCharacter({
     ctx,
@@ -2891,6 +3091,7 @@ function drawPet(ctx: CanvasRenderingContext2D, pet: PetState, timeSec: number):
     isHappyEyes,
     isComplaining,
     isGrumpy: pet.grumpyTimer > 0 || pet.affinity < 26 || (pet.hygiene ?? 100) < 25,
+    moodEmotion,
     isBlinking: pet.isBlinking,
     isLookingAtScreen: pet.isLookingAtScreen,
     lookX: pet.lookX,
@@ -2986,29 +3187,29 @@ function drawPet(ctx: CanvasRenderingContext2D, pet: PetState, timeSec: number):
       return;
     }
 
-    ctx.font = '600 12.5px "Plus Jakarta Sans", sans-serif';
-    const lines = wrapTextLines(ctx, pet.bubbleText, 175);
+    ctx.font = '700 13.5px "Plus Jakarta Sans", sans-serif';
+    const lines = wrapTextLines(ctx, pet.bubbleText, 228);
     let maxLineW = 0;
     for (const line of lines) {
       maxLineW = Math.max(maxLineW, ctx.measureText(line).width);
     }
-    const padX = 12;
-    const padY = 8;
-    const lineHeight = 16;
-    const boxW = Math.max(54, maxLineW + padX * 2);
+    const padX = 14;
+    const padY = 10;
+    const lineHeight = 18;
+    const boxW = Math.max(64, maxLineW + padX * 2);
     const boxH = lines.length * lineHeight + padY * 2 - 2;
     const boxX = Math.max(12, Math.min(WORLD_WIDTH - boxW - 12, pet.x - boxW / 2));
-    const boxY = Math.max(12, pet.y - 44 - boxH);
+    const boxY = Math.max(12, pet.y - 46 - boxH);
 
-    ctx.fillStyle = 'rgba(25, 20, 15, 0.14)';
-    drawRoundedRect(ctx, boxX + 2, boxY + 4, boxW, boxH, 12);
+    ctx.fillStyle = 'rgba(25, 20, 15, 0.16)';
+    drawRoundedRect(ctx, boxX + 2, boxY + 4, boxW, boxH, 13);
     ctx.fill();
 
-    drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 12);
+    drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 13);
     ctx.fillStyle = '#FFFDF9';
     ctx.fill();
-    ctx.strokeStyle = pet.state === 'HUNGRY_COMPLAINT' ? '#EF4444' : '#D6CBB8';
-    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = pet.state === 'HUNGRY_COMPLAINT' ? '#EF4444' : '#C9B99F';
+    ctx.lineWidth = 2;
     ctx.stroke();
 
     if (pet.bubbleKind === 'thought') {
@@ -3055,25 +3256,23 @@ function drawLightingOverlay(
   weather: WeatherType,
   timeSec: number,
   furniture: PlacedFurniture[],
-  utilitiesCut = false
+  utilitiesCut = false,
+  houseTier: HouseTier = 0
 ): void {
+  const hb = getHouseBounds(houseTier);
   if (timeOfDay === 'day' && weather === 'sunny') {
+    const topWindows = getWindowsForTier(houseTier).filter((w) => w.w > w.h);
     ctx.save();
     ctx.fillStyle = 'rgba(255, 248, 214, 0.14)';
-    ctx.beginPath();
-    ctx.moveTo(210, 90);
-    ctx.lineTo(306, 90);
-    ctx.lineTo(356, 210);
-    ctx.lineTo(250, 210);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(610, 90);
-    ctx.lineTo(720, 90);
-    ctx.lineTo(770, 220);
-    ctx.lineTo(650, 220);
-    ctx.closePath();
-    ctx.fill();
+    for (const win of topWindows) {
+      ctx.beginPath();
+      ctx.moveTo(win.x, win.y + win.h);
+      ctx.lineTo(win.x + win.w, win.y + win.h);
+      ctx.lineTo(win.x + win.w + 50, win.y + win.h + 120);
+      ctx.lineTo(win.x + 40, win.y + win.h + 120);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.restore();
     return;
   }
@@ -3098,9 +3297,9 @@ function drawLightingOverlay(
   const warmLights: Array<{ x: number; y: number; r: number; color: string }> = utilitiesCut
     ? []
     : [
-        { x: 265, y: 290, r: 150, color: 'rgba(255, 200, 115, 0.20)' },
-        { x: 350, y: 710, r: 190, color: 'rgba(255, 195, 110, 0.22)' },
-        { x: 660, y: 270, r: 170, color: 'rgba(255, 225, 165, 0.18)' },
+        { x: hb.x + hb.w * 0.45, y: hb.y + hb.h * 0.45, r: 190, color: 'rgba(255, 200, 115, 0.22)' },
+        { x: hb.x + hb.w * 0.72, y: hb.y + hb.h * 0.28, r: 165, color: 'rgba(255, 225, 165, 0.18)' },
+        { x: 520, y: 720, r: 185, color: 'rgba(255, 195, 110, 0.20)' },
       ];
 
   if (!utilitiesCut) {
@@ -3171,10 +3370,12 @@ function drawDaytimeBreezeParticles(
   ctx: CanvasRenderingContext2D,
   timeOfDay: TimeOfDay,
   weather: WeatherType,
-  timeSec: number
+  timeSec: number,
+  houseTier: HouseTier = 0
 ): void {
   if (timeOfDay === 'night' || weather === 'rainy') return;
 
+  const hb = getHouseBounds(houseTier);
   ctx.save();
   const colors = ['#74B752', '#95D06B', '#FBCFE8', '#FEF3C7', '#86EFAC'];
   const count = 18;
@@ -3186,7 +3387,8 @@ function drawDaytimeBreezeParticles(
       ((i * 211 + timeSec * speedY + Math.sin(timeSec * 1.4 + i) * 18) % (WORLD_HEIGHT - 60)) + 30;
 
     // Keep breeze leaves/petals outdoors around the yard & garden
-    const insideHouse = px > 80 && px < 868 && py > 80 && py < 928;
+    const insideHouse =
+      px > hb.x && px < hb.x + hb.w + 8 && py > hb.y && py < hb.y + hb.h + 8;
     if (insideHouse) continue;
 
     const isPetal = i % 3 === 1;
@@ -3275,7 +3477,8 @@ function drawGardenButterflies(
 function drawWeatherLayer(
   ctx: CanvasRenderingContext2D,
   weather: WeatherType,
-  timeSec: number
+  timeSec: number,
+  houseTier: HouseTier = 0
 ): void {
   if (weather === 'sunny') return;
 
@@ -3297,6 +3500,8 @@ function drawWeatherLayer(
     return;
   }
 
+  const hb = getHouseBounds(houseTier);
+
   // Rainy weather: slight ambient darkening + animated raindrops & yard splashes
   ctx.save();
   ctx.fillStyle = 'rgba(26, 45, 74, 0.22)';
@@ -3304,7 +3509,7 @@ function drawWeatherLayer(
 
   // Subtle warm cozy indoor glow while it rains outside
   ctx.fillStyle = 'rgba(255, 224, 168, 0.10)';
-  ctx.fillRect(92, 92, 760, 820);
+  ctx.fillRect(hb.x + 12, hb.y + 12, hb.w - 20, hb.h - 20);
 
   // Animated diagonal raindrops (stronger outdoors, sparse soft streaks over house roof edges)
   ctx.lineCap = 'round';
@@ -3316,7 +3521,8 @@ function drawWeatherLayer(
     const rx = rawX - 40;
     const ry = rawY - 40;
 
-    const insideHouse = rx > 88 && rx < 855 && ry > 88 && ry < 915;
+    const insideHouse =
+      rx > hb.x + 8 && rx < hb.x + hb.w - 4 && ry > hb.y + 8 && ry < hb.y + hb.h - 4;
     if (insideHouse) continue;
 
     ctx.strokeStyle = i % 3 === 0 ? 'rgba(186, 230, 253, 0.62)' : 'rgba(147, 197, 253, 0.45)';
@@ -3438,6 +3644,8 @@ export function renderWorldCanvas(opts: RenderOptions): void {
     selectedFurnitureId,
     dirtyDishes = 0,
     utilitiesCut = false,
+    houseTier = 0,
+    roomFloors,
     artworks = [],
     notices,
     hearts,
@@ -3456,12 +3664,12 @@ export function renderWorldCanvas(opts: RenderOptions): void {
   ctx.scale(zoom, zoom);
   ctx.translate(-cameraX, -cameraY);
 
-  drawFloors(ctx);
+  drawFloors(ctx, houseTier, roomFloors);
   drawGardenPlots(ctx, gardenPlots, activeSeedToPlant, hoveredPlotId, timeSec, hasGardeningKit);
   drawWorkGate(ctx, pet, hoveredGate);
-  drawStaticProps(ctx, timeSec, hoveredPond, lakeCooldownMs, pondSplashUntil > Date.now());
-  drawWalls(ctx);
-  drawHungArtworks(ctx, artworks);
+  drawStaticProps(ctx, timeSec, hoveredPond, lakeCooldownMs, pondSplashUntil > Date.now(), houseTier);
+  drawWalls(ctx, houseTier);
+  drawHungArtworks(ctx, artworks, houseTier);
 
   const sortedFurniture = [...furniture].sort((a, b) => a.y - b.y);
   const rugItems = sortedFurniture.filter((f) => isRugFurniture(f.type));
@@ -3488,7 +3696,15 @@ export function renderWorldCanvas(opts: RenderOptions): void {
   }
 
   if (placingType) {
-    drawPlacementGrid(ctx, placingType, furniture, movingFurnitureId, editDraftPos, hoverWorldPos);
+    drawPlacementGrid(
+      ctx,
+      placingType,
+      furniture,
+      movingFurnitureId,
+      editDraftPos,
+      hoverWorldPos,
+      houseTier
+    );
   }
 
   for (const item of standingItems) {
@@ -3530,7 +3746,8 @@ export function renderWorldCanvas(opts: RenderOptions): void {
       FURNITURE_CATALOG[placingType].radius,
       furniture,
       movingFurnitureId ?? undefined,
-      placingType
+      placingType,
+      houseTier
     );
     const previewItem: PlacedFurniture = {
       id: 'preview',
@@ -3566,10 +3783,10 @@ export function renderWorldCanvas(opts: RenderOptions): void {
 
   drawPet(ctx, pet, timeSec);
   drawGardenButterflies(ctx, timeOfDay, weather, timeSec);
-  drawDaytimeBreezeParticles(ctx, timeOfDay, weather, timeSec);
+  drawDaytimeBreezeParticles(ctx, timeOfDay, weather, timeSec, houseTier);
   drawHeartParticles(ctx, hearts);
-  drawLightingOverlay(ctx, timeOfDay, weather, timeSec, furniture, utilitiesCut);
-  drawWeatherLayer(ctx, weather, timeSec);
+  drawLightingOverlay(ctx, timeOfDay, weather, timeSec, furniture, utilitiesCut, houseTier);
+  drawWeatherLayer(ctx, weather, timeSec, houseTier);
 
   for (const n of notices) {
     const progress = 1 - n.timer / n.maxTimer;
