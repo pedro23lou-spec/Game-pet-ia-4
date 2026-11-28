@@ -34,8 +34,8 @@ import {
   Star,
   Trees,
   Trophy,
+  Tv,
   Waves,
-  Wrench,
   X,
   Zap,
 } from 'lucide-react';
@@ -57,11 +57,12 @@ import {
   SEED_CATALOG,
 } from '../world/mapData';
 import {
+  FISHING_KIT_PRICE,
   FOOD_ITEMS,
+  GARDENING_KIT_PRICE,
   getCurrentMealPeriod,
   getMealPeriodLabel,
   HAPPINESS_REWARDS,
-  TOOLKIT_SHOP_PRICE,
 } from '../services/lifeSystems';
 import {
   INGREDIENT_ITEMS,
@@ -86,7 +87,9 @@ interface ShopModalProps {
   coins: number;
   hasFridge: boolean;
   fridgeInventory: FridgeInventory;
-  toolkits: number;
+  hasGardeningKit: boolean;
+  hasFishingKit: boolean;
+  starterSeeds: { carrot: number; tomato: number };
   pantry: PantryInventory;
   knownRecipes: RecipeId[];
   cookingLevel: 1 | 2 | 3 | 4 | 5;
@@ -103,10 +106,12 @@ interface ShopModalProps {
   onBuyRecipeBook: (recipeId: RecipeId) => void;
   onBuyTreat: () => void;
   onBuySeed: (seed: SeedType) => void;
+  onBuyGardeningKit: () => void;
+  onBuyFishingKit: () => void;
+  onPlantStarterSeed: (seed: 'carrot' | 'tomato') => void;
   onBuyAccessory: (acc: Exclude<AccessoryStyle, 'none'>) => void;
   onEquipAccessory: (acc: AccessoryStyle) => void;
   onBuyEspresso: () => void;
-  onBuyToolkit: () => void;
   onRedeemHappinessReward: (id: HappinessRewardId) => void;
 }
 
@@ -132,6 +137,7 @@ const HOUSE_FURNITURE_FOR_SALE: Array<{
   { type: 'kitchen_stove', Icon: Flame },
   { type: 'kitchen_stove_inox', Icon: Flame },
   { type: 'computer', Icon: Monitor },
+  { type: 'tv', Icon: Tv },
   { type: 'diary', Icon: BookLock },
   { type: 'sofa', Icon: Armchair },
   { type: 'table', Icon: Coffee },
@@ -179,7 +185,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   coins,
   hasFridge,
   fridgeInventory,
-  toolkits,
+  hasGardeningKit,
+  hasFishingKit,
+  starterSeeds,
   pantry,
   knownRecipes,
   cookingLevel,
@@ -196,10 +204,12 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   onBuyRecipeBook,
   onBuyTreat,
   onBuySeed,
+  onBuyGardeningKit,
+  onBuyFishingKit,
+  onPlantStarterSeed,
   onBuyAccessory,
   onEquipAccessory,
   onBuyEspresso,
-  onBuyToolkit,
   onRedeemHappinessReward,
 }) => {
   const [tab, setTab] = useState<ShopTab>('food');
@@ -348,7 +358,49 @@ export const ShopModal: React.FC<ShopModalProps> = ({
 
         {/* Store Items */}
         <div className="flex-1 overflow-y-auto p-5">
-          {tab === 'minigames' && renderFurnitureGrid(MINIGAMES_FOR_SALE)}
+          {tab === 'minigames' && (
+            <div className="space-y-4">
+              {/* Fishing Kit unlock card */}
+              <div
+                className={`rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  hasFishingKit
+                    ? 'bg-emerald-50/70 border-emerald-300'
+                    : 'bg-sky-50/70 border-sky-300'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-sky-100 text-sky-800 flex items-center justify-center shrink-0">
+                    <Fish className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-display font-bold text-sm text-[#2B2520]">
+                      🎣 Kit de Pesca (Vara e Iscas)
+                    </h3>
+                    <p className="text-xs text-[#6C6054] mt-0.5 leading-relaxed">
+                      Desbloqueia a pesca no lago do quintal! Pesque peixes para a Geladeira, Fogão ou venda por moedas.
+                    </p>
+                  </div>
+                </div>
+                {hasFishingKit ? (
+                  <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold shrink-0">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Adquirido
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={coins < FISHING_KIT_PRICE}
+                    onClick={onBuyFishingKit}
+                    className="px-4 py-2 rounded-xl bg-sky-700 text-white text-xs font-bold hover:bg-sky-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0 tabular-nums"
+                  >
+                    Comprar ({FISHING_KIT_PRICE}🪙)
+                  </button>
+                )}
+              </div>
+
+              {renderFurnitureGrid(MINIGAMES_FOR_SALE)}
+            </div>
+          )}
           {tab === 'furniture' && renderFurnitureGrid(HOUSE_FURNITURE_FOR_SALE)}
           {tab === 'bathroom' && renderFurnitureGrid(BATHROOM_FURNITURE_FOR_SALE)}
 
@@ -598,10 +650,84 @@ export const ShopModal: React.FC<ShopModalProps> = ({
 
           {tab === 'garden' && (
             <div className="space-y-5">
+              {/* Kit de Jardinagem unlock card */}
+              <div
+                className={`rounded-2xl p-4 border space-y-3 ${
+                  hasGardeningKit
+                    ? 'bg-emerald-50/65 border-emerald-300'
+                    : 'bg-lime-50/75 border-lime-300'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-lime-100 text-lime-800 flex items-center justify-center shrink-0">
+                      <Sprout className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-display font-bold text-sm text-[#2B2520]">
+                        🌱 Kit de Jardinagem (Pá, Regador e Sementes Iniciais)
+                      </h3>
+                      <p className="text-xs text-[#6C6054] mt-0.5 leading-relaxed">
+                        Prepara os canteiros do quintal para plantar e já inclui{' '}
+                        <strong>2x Cenoura + 1x Tomate</strong> grátis para começar!
+                      </p>
+                    </div>
+                  </div>
+                  {hasGardeningKit ? (
+                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold shrink-0">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Adquirido
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={coins < GARDENING_KIT_PRICE}
+                      onClick={onBuyGardeningKit}
+                      className="px-4 py-2 rounded-xl bg-lime-700 text-white text-xs font-bold hover:bg-lime-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0 tabular-nums"
+                    >
+                      Comprar ({GARDENING_KIT_PRICE}🪙)
+                    </button>
+                  )}
+                </div>
+
+                {hasGardeningKit && (starterSeeds.carrot > 0 || starterSeeds.tomato > 0) && (
+                  <div className="pt-2 border-t border-emerald-200/80 flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold text-emerald-900">
+                      Sementes do Kit:
+                    </span>
+                    {starterSeeds.carrot > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onPlantStarterSeed('carrot')}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 cursor-pointer tabular-nums"
+                      >
+                        🥕 Plantar Cenoura Grátis (x{starterSeeds.carrot})
+                      </button>
+                    )}
+                    {starterSeeds.tomato > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onPlantStarterSeed('tomato')}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 cursor-pointer tabular-nums"
+                      >
+                        🍅 Plantar Tomate Grátis (x{starterSeeds.tomato})
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-[#6C6054] mb-2.5">
-                  Sementes para Horta
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#6C6054]">
+                    Sementes para Horta
+                  </h3>
+                  {!hasGardeningKit && (
+                    <span className="text-[11px] font-semibold text-amber-800">
+                      🔒 Compre o Kit de Jardinagem acima para plantar
+                    </span>
+                  )}
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {(['carrot', 'tomato', 'sunflower', 'golden'] as const).map((seedKey) => {
                     const info = SEED_CATALOG[seedKey];
@@ -611,7 +737,11 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                       <div
                         key={seedKey}
                         className={`bg-white border rounded-2xl p-4 flex flex-col justify-between gap-3 ${
-                          isGolden ? 'border-amber-300 bg-amber-50/35' : 'border-[#E5DDD0]'
+                          !hasGardeningKit
+                            ? 'opacity-70 border-[#E5DDD0]'
+                            : isGolden
+                              ? 'border-amber-300 bg-amber-50/35'
+                              : 'border-[#E5DDD0]'
                         }`}
                       >
                         <div className="flex items-start gap-3">
@@ -643,7 +773,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           </span>
                           <button
                             type="button"
-                            disabled={!canAfford}
+                            disabled={!canAfford || !hasGardeningKit}
                             onClick={() => onBuySeed(seedKey)}
                             className={`px-3.5 py-1.5 rounded-xl text-white text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer ${
                               isGolden
@@ -651,7 +781,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                                 : 'bg-lime-700 hover:bg-lime-800'
                             }`}
                           >
-                            Comprar e Plantar
+                            {hasGardeningKit ? 'Comprar e Plantar' : 'Bloqueado'}
                           </button>
                         </div>
                       </div>
@@ -777,41 +907,81 @@ export const ShopModal: React.FC<ShopModalProps> = ({
 
           {tab === 'special' && (
             <div className="grid grid-cols-1 gap-3">
-              {/* Toolkit for repairing broken objects */}
-              <div className="bg-white border border-[#E5DDD0] rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-xs">
+              {/* Gardening Kit */}
+              <div className="bg-white border border-lime-300 rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-xs">
                 <div className="flex items-start gap-3.5">
-                  <div className="w-11 h-11 rounded-2xl bg-[#F3ECE1] text-[#2B2520] flex items-center justify-center shrink-0">
-                    <Wrench className="w-5 h-5" />
+                  <div className="w-11 h-11 rounded-2xl bg-lime-100 text-lime-800 flex items-center justify-center shrink-0">
+                    <Sprout className="w-5 h-5" />
                   </div>
                   <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-display font-bold text-base text-[#2B2520]">
-                        🧰 Kit de Ferramentas
-                      </h3>
-                      <span className="px-2 py-0.5 rounded-lg bg-[#EFE8DC] text-[#2B2520] text-[10px] font-bold tabular-nums">
-                        Em estoque: {toolkits}
-                      </span>
-                    </div>
+                    <h3 className="font-display font-bold text-base text-[#2B2520]">
+                      🌱 Kit de Jardinagem (Pá, Regador e Sementes Iniciais)
+                    </h3>
                     <p className="text-xs text-[#6C6054] mt-1 leading-relaxed">
-                      Permite que o pet tente consertar eletrônicos e hidráulicos quebrados (PC,
-                      Geladeira, Pia, Chuveiro e Fliperama) sem pagar 80 moedas de Técnico, com
-                      bônus de XP pelos traços <strong>Nerd</strong> e <strong>Trabalhador</strong>.
+                      Desbloqueia o plantio nos canteiros da horta do quintal e vem com{' '}
+                      <strong>2x Semente de Cenoura + 1x Semente de Tomate</strong> iniciais!
                     </p>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#F0E9DE]">
                   <span className="text-xs font-bold text-amber-800 tabular-nums">
-                    {TOOLKIT_SHOP_PRICE} moedas
+                    {GARDENING_KIT_PRICE} moedas
                   </span>
-                  <button
-                    type="button"
-                    disabled={coins < TOOLKIT_SHOP_PRICE}
-                    onClick={onBuyToolkit}
-                    className="px-4 py-2 rounded-xl bg-[#2B2520] text-white text-xs font-bold hover:bg-[#3E352D] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                  >
-                    Comprar Kit (+1)
-                  </button>
+                  {hasGardeningKit ? (
+                    <span className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Adquirido
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={coins < GARDENING_KIT_PRICE}
+                      onClick={onBuyGardeningKit}
+                      className="px-4 py-2 rounded-xl bg-lime-700 text-white text-xs font-bold hover:bg-lime-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      Comprar Kit ({GARDENING_KIT_PRICE}🪙)
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Fishing Kit */}
+              <div className="bg-white border border-sky-300 rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-xs">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-11 h-11 rounded-2xl bg-sky-100 text-sky-800 flex items-center justify-center shrink-0">
+                    <Fish className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-display font-bold text-base text-[#2B2520]">
+                      🎣 Kit de Pesca (Vara e Iscas)
+                    </h3>
+                    <p className="text-xs text-[#6C6054] mt-1 leading-relaxed">
+                      Libera a pesca no lago do quintal! Pesque peixes frescos para a Geladeira,
+                      receitas do Fogão ou venda por moedas.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#F0E9DE]">
+                  <span className="text-xs font-bold text-amber-800 tabular-nums">
+                    {FISHING_KIT_PRICE} moedas
+                  </span>
+                  {hasFishingKit ? (
+                    <span className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Adquirido
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={coins < FISHING_KIT_PRICE}
+                      onClick={onBuyFishingKit}
+                      className="px-4 py-2 rounded-xl bg-sky-700 text-white text-xs font-bold hover:bg-sky-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      Comprar Kit ({FISHING_KIT_PRICE}🪙)
+                    </button>
+                  )}
                 </div>
               </div>
 

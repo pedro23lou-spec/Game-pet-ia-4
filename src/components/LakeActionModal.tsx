@@ -7,11 +7,13 @@ interface LakeActionModalProps {
   petName: string;
   energy: number;
   pescaLevel: 1 | 2 | 3 | 4 | 5;
+  hasFishingKit: boolean;
   hasProRod: boolean;
   lakeCooldownMs: number;
   onClose: () => void;
   onChooseSwim: () => void;
   onChooseFish: () => void;
+  onOpenFishingShop: () => void;
 }
 
 function formatTimer(ms: number): string {
@@ -28,11 +30,13 @@ export const LakeActionModal: React.FC<LakeActionModalProps> = ({
   petName,
   energy,
   pescaLevel,
+  hasFishingKit,
   hasProRod,
   lakeCooldownMs,
   onClose,
   onChooseSwim,
   onChooseFish,
+  onOpenFishingShop,
 }) => {
   if (!isOpen) return null;
 
@@ -154,24 +158,44 @@ export const LakeActionModal: React.FC<LakeActionModalProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-2 border-t border-[#F0E9DE]">
-              <span
-                className={`text-[11px] font-semibold tabular-nums ${
-                  lowEnergyForFishing ? 'text-rose-700' : 'text-[#6C6054]'
-                }`}
-              >
-                {lowEnergyForFishing
-                  ? `Energia baixa (${Math.round(energy)}% · mín. 20%)`
-                  : `Energia atual: ${Math.round(energy)}% (-15%)`}
-              </span>
-              <button
-                type="button"
-                disabled={lowEnergyForFishing}
-                onClick={onChooseFish}
-                className="px-4 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
-              >
-                {lowEnergyForFishing ? 'Sem Energia' : 'Pescar (-15% ⚡)'}
-              </button>
+            <div className="flex items-center justify-between pt-2 border-t border-[#F0E9DE] gap-2 flex-wrap">
+              {!hasFishingKit ? (
+                <>
+                  <span className="text-[11px] font-semibold text-amber-800">
+                    🔒 Compre o Kit de Pesca (Vara e Iscas — 95🪙) na Loja para pescar!
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenFishingShop();
+                    }}
+                    className="px-4 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition-colors cursor-pointer shrink-0"
+                  >
+                    🛒 Comprar Kit (95🪙)
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span
+                    className={`text-[11px] font-semibold tabular-nums ${
+                      lowEnergyForFishing ? 'text-rose-700' : 'text-[#6C6054]'
+                    }`}
+                  >
+                    {lowEnergyForFishing
+                      ? `Energia baixa (${Math.round(energy)}% · mín. 20%)`
+                      : `Energia atual: ${Math.round(energy)}% (-15%)`}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={lowEnergyForFishing}
+                    onClick={onChooseFish}
+                    className="px-4 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    {lowEnergyForFishing ? 'Sem Energia' : 'Pescar (-15% ⚡)'}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

@@ -16,6 +16,10 @@ export const BILL_CYCLE_MS = 72 * 60 * 60 * 1000; // 3 dias reais
 export const BILL_GRACE_MS = 24 * 60 * 60 * 1000; // 24h reais para pagar
 export const TECHNICIAN_REPAIR_COST = 80;
 export const TOOLKIT_SHOP_PRICE = 45;
+export const GARDENING_KIT_PRICE = 85;
+export const FISHING_KIT_PRICE = 95;
+export const REPAIR_XP_REWARD = 18;
+export const REPAIR_TRY_XP_REWARD = 3;
 
 export interface FoodCatalogItem {
   id: FoodItemId;
@@ -349,10 +353,11 @@ export interface HappinessRewardItem {
 export const HAPPINESS_REWARDS: HappinessRewardItem[] = [
   {
     id: 'stainless_steel',
-    name: 'Aço Inoxidável',
+    name: 'Toque Cuidadoso',
     cost: 300,
-    emoji: '🛡️',
-    description: 'Fome e Higiene caem 25% mais devagar enquanto Felicidade estiver ≥ 300 pts.',
+    emoji: '🧤',
+    description:
+      'Fome e Higiene caem 25% mais devagar e o desgaste oculto dos aparelhos cai pela metade enquanto Felicidade estiver ≥ 300 pts.',
   },
   {
     id: 'fast_observer',
@@ -443,6 +448,7 @@ export interface WishContext {
   hasComputer: boolean;
   hasEasel: boolean;
   hasBath: boolean;
+  hasGardeningKit?: boolean;
 }
 
 const WISH_TEMPLATES: WishTemplate[] = [
@@ -502,7 +508,10 @@ const WISH_TEMPLATES: WishTemplate[] = [
     title: 'Cuidar da horta',
     description: 'Plante, regue ou colha um canteiro no quintal.',
     points: 12,
-    score: (pet) => 28 + pet.traits.curioso * 0.35 + pet.traits.trabalhador * 0.25,
+    score: (pet, ctx) =>
+      ctx.hasGardeningKit === false
+        ? 0
+        : 28 + pet.traits.curioso * 0.35 + pet.traits.trabalhador * 0.25,
   },
   {
     kind: 'sleep_rest',
@@ -522,7 +531,7 @@ const WISH_TEMPLATES: WishTemplate[] = [
   {
     kind: 'repair_object',
     title: 'Consertar objeto quebrado',
-    description: 'Conserte um eletrônico ou hidráulico com Técnico ou Kit.',
+    description: 'Conserte um aparelho quebrado com Técnico ou no minigame.',
     points: 18,
     score: (_pet, ctx) => (ctx.hasBrokenObject ? 120 : 0),
   },
@@ -618,6 +627,7 @@ export function calculateHouseBill(furniture: PlacedFurniture[]): {
   for (const item of furniture) {
     if (
       item.type === 'computer' ||
+      item.type === 'tv' ||
       item.type === 'fridge' ||
       item.type === 'arcade_cabinet' ||
       item.type === 'nightstand_lamp' ||
@@ -717,9 +727,12 @@ export function formatRemainingDuration(ms: number): string {
 // BREAKABLE APPLIANCES / FIXTURES & REPAIR
 // ============================================================================
 
+export type RepairMinigameCategory = 'plumbing' | 'thermal' | 'electronics';
+
 export function isBreakableFurniture(type: FurnitureType): boolean {
   return (
     type === 'computer' ||
+    type === 'tv' ||
     type === 'shower_basic' ||
     type === 'shower_electric' ||
     type === 'fridge' ||
@@ -730,9 +743,30 @@ export function isBreakableFurniture(type: FurnitureType): boolean {
   );
 }
 
+export function getRepairMinigameCategory(type: FurnitureType): RepairMinigameCategory {
+  if (
+    type === 'shower_basic' ||
+    type === 'shower_electric' ||
+    type === 'kitchen_sink' ||
+    type === 'bathtub' ||
+    type === 'ofuro'
+  ) {
+    return 'plumbing';
+  }
+  if (
+    type === 'fridge' ||
+    type === 'kitchen_stove' ||
+    type === 'kitchen_stove_inox'
+  ) {
+    return 'thermal';
+  }
+  return 'electronics';
+}
+
 export function isElectricBrokenStyle(type: FurnitureType): boolean {
   return (
     type === 'computer' ||
+    type === 'tv' ||
     type === 'arcade_cabinet' ||
     type === 'fridge' ||
     type === 'kitchen_stove' ||
@@ -752,6 +786,7 @@ export function isWaterBrokenStyle(type: FurnitureType): boolean {
 export function isBlockedByUtilityCut(type: FurnitureType): boolean {
   return (
     type === 'computer' ||
+    type === 'tv' ||
     type === 'arcade_cabinet' ||
     type === 'shower_electric' ||
     type === 'bathtub' ||
@@ -760,13 +795,36 @@ export function isBlockedByUtilityCut(type: FurnitureType): boolean {
   );
 }
 
+/**
+ * Hidden 0..100 furniture wear system:
+ * On each use, 72% chance to add 1..10 damage points (halved when Toque Cuidadoso is active).
+ * Appliance breaks when damage reaches 100.
+ */
+export function applyHiddenFurnitureDamage(
+  currentDamage: number,
+  hasCarefulTouch: boolean
+): { nextDamage: number; added: number; broke: boolean } {
+  const safeCurrent = Math.max(0, Math.min(100, Number.isFinite(currentDamage) ? currentDamage : 0));
+  if (Math.random() > 0.72) {
+    return {
+      nextDamage: safeCurrent,
+      added: 0,
+      broke: safeCurrent >= 100,
+    };
+  }
+  const rawRoll = 1 + Math.floor(Math.random() * 10);
+  const added = hasCarefulTouch ? Math.max(1, Math.round(rawRoll * 0.5)) : rawRoll;
+  const nextDamage = Math.min(100, safeCurrent + added);
+  return {
+    nextDamage,
+    added,
+    broke: nextDamage >= 100,
+  };
+}
+
 export function shouldBreakAfterUse(type: FurnitureType, nextWearCount: number): boolean {
   if (!isBreakableFurniture(type)) return false;
-  if (nextWearCount < 5) return false;
-  if (nextWearCount >= 9) return true;
-  // Escalating chance from 5th to 8th use
-  const chance = 0.22 + (nextWearCount - 5) * 0.2;
-  return Math.random() < chance;
+  return nextWearCount >= 100;
 }
 
 export function getToolkitRepairChance(traits: PetTraits, mecanicaLevel = 1): number {

@@ -16,6 +16,23 @@ interface StoredQuickGigCharges {
   lastRechargeAt: number;
 }
 
+export const QUICK_GIG_HOURLY_CAP_STORAGE_KEY = 'cantinho_quick_gig_hourly_cap_v1';
+export const QUICK_GIG_HOURLY_CAP_COINS = 180;
+export const QUICK_GIG_HOURLY_WINDOW_MS = 60 * 60 * 1000; // 1 real hour
+
+export interface QuickGigHourlyCapState {
+  coinsEarned: number;
+  capCoins: number;
+  remainingCoins: number;
+  windowStartAt: number;
+  resetInMs: number;
+}
+
+interface StoredQuickGigHourlyCap {
+  coinsEarned: number;
+  windowStartAt: number;
+}
+
 export interface QuickGigDefinition {
   id: QuickGigId;
   emoji: string;
@@ -33,7 +50,7 @@ export const QUICK_GIG_ITEMS: QuickGigDefinition[] = [
     emoji: '📦',
     title: 'Separador Express',
     subtitle: 'Organize encomendas numeradas (1 → 2 → 3 → 4) no balcão em 15s.',
-    coinsLabel: '+20–30 moedas',
+    coinsLabel: '+15–25 moedas',
     bonusLabel: '+10 XP Profissional',
     energyCost: 10,
     requiresComputer: false,
@@ -43,7 +60,7 @@ export const QUICK_GIG_ITEMS: QuickGigDefinition[] = [
     emoji: '🧹',
     title: 'Limpeza da Vizinhança',
     subtitle: 'Varra folhas e manchas da calçada rápido antes do tempo acabar!',
-    coinsLabel: '+22–32 moedas',
+    coinsLabel: '+15–25 moedas',
     bonusLabel: '+12 XP Mecânica · +6% Higiene',
     energyCost: 10,
     requiresComputer: false,
@@ -53,7 +70,7 @@ export const QUICK_GIG_ITEMS: QuickGigDefinition[] = [
     emoji: '💻',
     title: 'Freelance Digital',
     subtitle: 'Corrija trechos de código em sequência no terminal em 15s.',
-    coinsLabel: '+35–50 moedas',
+    coinsLabel: '+30–40 moedas',
     bonusLabel: '+12 XP Lógica · +3 Nerd · +14 XP Profissional',
     energyCost: 10,
     requiresComputer: true,
@@ -73,6 +90,14 @@ function writeStoredCharges(data: StoredQuickGigCharges): void {
   }
 }
 
+function writeStoredHourlyCap(data: StoredQuickGigHourlyCap): void {
+  try {
+    localStorage.setItem(QUICK_GIG_HOURLY_CAP_STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function formatQuickGigChargeTimer(remainingMs: number): string {
   const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
   const m = Math.floor(totalSec / 60)
@@ -80,6 +105,16 @@ export function formatQuickGigChargeTimer(remainingMs: number): string {
     .padStart(2, '0');
   const s = (totalSec % 60).toString().padStart(2, '0');
   return `${m}:${s}`;
+}
+
+export function formatQuickGigCapReset(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins >= 1) {
+    return `${mins}min ${secs.toString().padStart(2, '0')}s`;
+  }
+  return `${secs}s`;
 }
 
 export function readQuickGigCharges(now = Date.now()): QuickGigChargeState {
@@ -186,5 +221,108 @@ export function resetQuickGigCharges(now = Date.now()): QuickGigChargeState {
     maxCharges: MAX_QUICK_GIG_CHARGES,
     lastRechargeAt: now,
     nextRechargeMs: 0,
+  };
+}
+
+export function readQuickGigHourlyCap(now = Date.now()): QuickGigHourlyCapState {
+  let stored: StoredQuickGigHourlyCap = {
+    coinsEarned: 0,
+    windowStartAt: now,
+  };
+  let needsSave = false;
+
+  try {
+    const raw = localStorage.getItem(QUICK_GIG_HOURLY_CAP_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StoredQuickGigHourlyCap>;
+      const coinsEarned =
+        typeof parsed.coinsEarned === 'number' &&
+        Number.isFinite(parsed.coinsEarned) &&
+        parsed.coinsEarned >= 0
+          ? Math.min(QUICK_GIG_HOURLY_CAP_COINS, Math.floor(parsed.coinsEarned))
+          : 0;
+      const windowStartAt =
+        typeof parsed.windowStartAt === 'number' &&
+        Number.isFinite(parsed.windowStartAt) &&
+        parsed.windowStartAt > 0
+          ? Math.min(now, parsed.windowStartAt)
+          : now;
+      stored = { coinsEarned, windowStartAt };
+    } else {
+      needsSave = true;
+    }
+  } catch {
+    needsSave = true;
+  }
+
+  if (stored.coinsEarned > 0 && now - stored.windowStartAt >= QUICK_GIG_HOURLY_WINDOW_MS) {
+    stored = { coinsEarned: 0, windowStartAt: now };
+    needsSave = true;
+  } else if (stored.coinsEarned === 0 && stored.windowStartAt !== now) {
+    stored.windowStartAt = now;
+  }
+
+  if (needsSave) {
+    writeStoredHourlyCap(stored);
+  }
+
+  const remainingCoins = Math.max(0, QUICK_GIG_HOURLY_CAP_COINS - stored.coinsEarned);
+  const resetInMs =
+    stored.coinsEarned > 0
+      ? Math.max(0, stored.windowStartAt + QUICK_GIG_HOURLY_WINDOW_MS - now)
+      : 0;
+
+  return {
+    coinsEarned: stored.coinsEarned,
+    capCoins: QUICK_GIG_HOURLY_CAP_COINS,
+    remainingCoins,
+    windowStartAt: stored.windowStartAt,
+    resetInMs,
+  };
+}
+
+export function recordQuickGigHourlyCoins(
+  rawCoins: number,
+  now = Date.now()
+): { grantedCoins: number; capped: boolean } & QuickGigHourlyCapState {
+  const current = readQuickGigHourlyCap(now);
+  const safeRaw = Math.max(0, Math.floor(rawCoins));
+  const grantedCoins = Math.min(safeRaw, current.remainingCoins);
+  const nextWindowStartAt = current.coinsEarned === 0 ? now : current.windowStartAt;
+  const nextEarned = Math.min(
+    QUICK_GIG_HOURLY_CAP_COINS,
+    current.coinsEarned + grantedCoins
+  );
+
+  writeStoredHourlyCap({
+    coinsEarned: nextEarned,
+    windowStartAt: nextWindowStartAt,
+  });
+
+  const remainingCoins = Math.max(0, QUICK_GIG_HOURLY_CAP_COINS - nextEarned);
+  const resetInMs =
+    nextEarned > 0
+      ? Math.max(0, nextWindowStartAt + QUICK_GIG_HOURLY_WINDOW_MS - now)
+      : 0;
+
+  return {
+    grantedCoins,
+    capped: grantedCoins < safeRaw,
+    coinsEarned: nextEarned,
+    capCoins: QUICK_GIG_HOURLY_CAP_COINS,
+    remainingCoins,
+    windowStartAt: nextWindowStartAt,
+    resetInMs,
+  };
+}
+
+export function resetQuickGigHourlyCap(now = Date.now()): QuickGigHourlyCapState {
+  writeStoredHourlyCap({ coinsEarned: 0, windowStartAt: now });
+  return {
+    coinsEarned: 0,
+    capCoins: QUICK_GIG_HOURLY_CAP_COINS,
+    remainingCoins: QUICK_GIG_HOURLY_CAP_COINS,
+    windowStartAt: now,
+    resetInMs: 0,
   };
 }

@@ -74,6 +74,7 @@ export interface RenderOptions {
   furniture: PlacedFurniture[];
   gardenPlots: GardenPlot[];
   activeSeedToPlant: SeedType | null;
+  hasGardeningKit?: boolean;
   hoveredPlotId: string | null;
   hoveredGate: boolean;
   hoveredPond?: boolean;
@@ -371,7 +372,8 @@ function drawGardenPlots(
   plots: GardenPlot[],
   activeSeedToPlant: SeedType | null,
   hoveredPlotId: string | null,
-  timeSec: number
+  timeSec: number,
+  hasGardeningKit = true
 ): void {
   for (const plot of plots) {
     const w = 84;
@@ -536,7 +538,9 @@ function drawGardenPlots(
       const label = !plot.seed
         ? activeSeedToPlant
           ? 'Plantar aqui'
-          : 'Canteiro vazio'
+          : hasGardeningKit
+            ? 'Canteiro vazio'
+            : 'Bloqueado (Kit na Loja)'
         : plot.stage === 3
           ? 'Pronto! (clique)'
           : !plot.watered
@@ -1934,6 +1938,51 @@ function drawFurnitureItem(
       ctx.arc(0, -15, 22, 0, Math.PI * 2);
       ctx.fill();
     }
+  } else if (item.type === 'tv') {
+    // TV stand shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    drawRoundedRect(ctx, -23, -10, 48, 30, 6);
+    ctx.fill();
+
+    // Wooden TV console table
+    drawRoundedRect(ctx, -24, -4, 48, 22, 5);
+    ctx.fillStyle = '#8C5E37';
+    ctx.fill();
+    ctx.strokeStyle = '#5C3A1E';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // TV frame
+    drawRoundedRect(ctx, -20, -24, 40, 24, 4);
+    ctx.fillStyle = '#1E293B';
+    ctx.fill();
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // TV screen
+    drawRoundedRect(ctx, -16, -21, 32, 18, 2.5);
+    ctx.fillStyle = item.isBroken || powerBlocked ? '#0F172A' : petUsingThis ? '#38BDF8' : '#1D4ED8';
+    ctx.fill();
+    if (!item.isBroken && !powerBlocked) {
+      const pulse = 0.65 + 0.35 * Math.sin(timeSec * 4 + item.x);
+      ctx.fillStyle = `rgba(250, 204, 21, ${(0.55 * pulse).toFixed(2)})`;
+      ctx.fillRect(-13, -17, 12, 8);
+      ctx.fillStyle = `rgba(52, 211, 153, ${(0.65 * pulse).toFixed(2)})`;
+      ctx.fillRect(2, -17, 11, 10);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillRect(-13, -7, 26, 2);
+    }
+
+    // Small bunny-ear antenna
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-2, -24);
+    ctx.lineTo(-9, -31);
+    ctx.moveTo(2, -24);
+    ctx.lineTo(9, -31);
+    ctx.stroke();
   }
 
   // Broken furniture overlay: sparks / water leak + warning badge
@@ -3375,6 +3424,7 @@ export function renderWorldCanvas(opts: RenderOptions): void {
     furniture,
     gardenPlots,
     activeSeedToPlant,
+    hasGardeningKit = true,
     hoveredPlotId,
     hoveredGate,
     hoveredPond = false,
@@ -3407,7 +3457,7 @@ export function renderWorldCanvas(opts: RenderOptions): void {
   ctx.translate(-cameraX, -cameraY);
 
   drawFloors(ctx);
-  drawGardenPlots(ctx, gardenPlots, activeSeedToPlant, hoveredPlotId, timeSec);
+  drawGardenPlots(ctx, gardenPlots, activeSeedToPlant, hoveredPlotId, timeSec, hasGardeningKit);
   drawWorkGate(ctx, pet, hoveredGate);
   drawStaticProps(ctx, timeSec, hoveredPond, lakeCooldownMs, pondSplashUntil > Date.now());
   drawWalls(ctx);

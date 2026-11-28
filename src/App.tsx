@@ -17,32 +17,36 @@ import { PenaltyMinigameModal } from './components/PenaltyMinigameModal';
 import { PetProfileModal } from './components/PetProfileModal';
 import { PetRadialMenu } from './components/PetRadialMenu';
 import { QuickGigMinigameModal } from './components/QuickGigMinigameModal';
+import { RepairModal } from './components/RepairModal';
 import { ShopModal, type ShopTab } from './components/ShopModal';
 import { SimonGuitarModal } from './components/SimonGuitarModal';
 import { type SimTimeScale, TopHud } from './components/TopHud';
 import { WishesPanel } from './components/WishesPanel';
 import { computeEarlyAbandonPayout, WorkGateModal } from './components/WorkGateModal';
 import {
+  applyHiddenFurnitureDamage,
   applyRealTimeHappinessDecay,
   computeFoodEffects,
   createInitialHouseBillState,
   DEFAULT_FRIDGE_INVENTORY,
   evaluateHouseBillState,
+  FISHING_KIT_PRICE,
   FOOD_CATALOG,
+  GARDENING_KIT_PRICE,
   generateDailyWishes,
   getActiveHappinessRewards,
   getCareerLevelInfo,
-  getToolkitRepairChance,
   getTotalFridgeItems,
   HAPPINESS_DECAY_STORAGE_KEY,
   HAPPINESS_REWARDS,
   isBlockedByUtilityCut,
   isBreakableFurniture,
+  isWaterBrokenStyle,
   pickFirstAvailableFoodId,
+  REPAIR_TRY_XP_REWARD,
+  REPAIR_XP_REWARD,
   resetHappinessDecayClock,
-  shouldBreakAfterUse,
   TECHNICIAN_REPAIR_COST,
-  TOOLKIT_SHOP_PRICE,
 } from './services/lifeSystems';
 import {
   addSkillXp,
@@ -132,9 +136,14 @@ import {
 import {
   consumeQuickGigCharge,
   QUICK_GIG_CHARGES_STORAGE_KEY,
+  QUICK_GIG_HOURLY_CAP_STORAGE_KEY,
   readQuickGigCharges,
+  readQuickGigHourlyCap,
+  recordQuickGigHourlyCoins,
   resetQuickGigCharges,
+  resetQuickGigHourlyCap,
   type QuickGigChargeState,
+  type QuickGigHourlyCapState,
 } from './services/quickGigCharges';
 import {
   renderWorldCanvas,
@@ -217,7 +226,9 @@ const STORAGE_KEYS = {
   KNOWN_RECIPES: 'cantinho_pet_known_recipes_v1',
   DAILY_WISHES: 'cantinho_pet_daily_wishes_v1',
   HOUSE_BILLS: 'cantinho_pet_house_bills_v1',
-  TOOLKITS: 'cantinho_pet_toolkits_v1',
+  HAS_GARDENING_KIT: 'cantinho_pet_has_gardening_kit_v1',
+  HAS_FISHING_KIT: 'cantinho_pet_has_fishing_kit_v1',
+  STARTER_SEEDS: 'cantinho_pet_starter_seeds_v1',
   LEGACY_LAST_PET: 'lastPetTime',
   LEGACY_LAST_PRAISE: 'lastPraiseTime',
   LEGACY_LAST_SOCCER: 'lastSoccerTime',
@@ -291,6 +302,7 @@ const VALID_FURNITURE_TYPES = new Set<FurnitureType>([
   'basketball_hoop',
   'arcade_cabinet',
   'acoustic_guitar',
+  'tv',
   'bed_comfy',
   'nightstand_lamp',
 ]);
@@ -764,14 +776,35 @@ function loadStoredKnownRecipes(): RecipeId[] {
   }
 }
 
-function loadStoredToolkits(): number {
+function loadStoredBoolean(key: string, fallback = false): boolean {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.TOOLKITS);
-    if (!raw) return 0;
-    const n = Number(JSON.parse(raw));
-    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    if (raw === '1' || raw === 'true') return true;
+    if (raw === '0' || raw === 'false') return false;
+    return Boolean(JSON.parse(raw));
   } catch {
-    return 0;
+    return fallback;
+  }
+}
+
+function loadStoredStarterSeeds(): { carrot: number; tomato: number } {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.STARTER_SEEDS);
+    if (!raw) return { carrot: 0, tomato: 0 };
+    const parsed = JSON.parse(raw) as Partial<{ carrot: unknown; tomato: unknown }>;
+    return {
+      carrot:
+        typeof parsed?.carrot === 'number' && Number.isFinite(parsed.carrot) && parsed.carrot > 0
+          ? Math.floor(parsed.carrot)
+          : 0,
+      tomato:
+        typeof parsed?.tomato === 'number' && Number.isFinite(parsed.tomato) && parsed.tomato > 0
+          ? Math.floor(parsed.tomato)
+          : 0,
+    };
+  } catch {
+    return { carrot: 0, tomato: 0 };
   }
 }
 
@@ -808,7 +841,8 @@ function loadStoredHouseBills(): HouseBillState {
 function loadStoredDailyWishes(
   pet: PetState,
   furn: PlacedFurniture[],
-  dirty: number
+  dirty: number,
+  hasGardeningKit = false
 ): DailyWish[] {
   const saved = loadStoredArray<DailyWish>(STORAGE_KEYS.DAILY_WISHES, []).filter(
     (w) =>
@@ -826,6 +860,7 @@ function loadStoredDailyWishes(
       hasComputer: furn.some((f) => f.type === 'computer'),
       hasEasel: furn.some((f) => f.type === 'easel'),
       hasBath: furn.some((f) => isBathFurniture(f.type)),
+      hasGardeningKit,
     },
     saved
   );
@@ -935,11 +970,22 @@ export default function App() {
       } catch {
         // Ignore storage errors
       }
-      return loaded.map((item) => ({
-        ...item,
-        wearCount: typeof item.wearCount === 'number' && item.wearCount >= 0 ? item.wearCount : 0,
-        isBroken: Boolean(item.isBroken),
-      }));
+      return loaded.map((item) => {
+        const legacyWear =
+          typeof item.wearCount === 'number' && item.wearCount >= 0 ? item.wearCount : 0;
+        const damage =
+          typeof item.damage === 'number' && item.damage >= 0
+            ? Math.min(100, item.damage)
+            : item.isBroken
+              ? 100
+              : Math.min(95, legacyWear * 12);
+        return {
+          ...item,
+          damage,
+          wearCount: damage,
+          isBroken: Boolean(item.isBroken || damage >= 100),
+        };
+      });
     })()
   );
   const gardenPlotsRef = useRef<GardenPlot[]>(loadStoredGardenPlots());
@@ -977,6 +1023,7 @@ export default function App() {
   const activeSeedRef = useRef<SeedType | null>(null);
   const placingPaidPriceRef = useRef<number>(0);
   const seedPaidPriceRef = useRef<number>(0);
+  const pendingStarterSeedRef = useRef<'carrot' | 'tomato' | null>(null);
 
   const hoverWorldRef = useRef<Vec2 | null>(null);
   const hoveredFurnitureIdRef = useRef<string | null>(null);
@@ -1104,6 +1151,9 @@ export default function App() {
   const [quickGigCharges, setQuickGigCharges] = useState<QuickGigChargeState>(() =>
     readQuickGigCharges()
   );
+  const [quickGigHourlyCap, setQuickGigHourlyCap] = useState<QuickGigHourlyCapState>(() =>
+    readQuickGigHourlyCap()
+  );
   const [activeQuickGigId, setActiveQuickGigId] = useState<QuickGigId>('express_sort');
   const freeWillStreakRef = useRef<number>(
     (() => {
@@ -1159,9 +1209,28 @@ export default function App() {
   const knownRecipesRef = useRef<RecipeId[]>(knownRecipes);
   knownRecipesRef.current = knownRecipes;
 
-  const [toolkits, setToolkits] = useState<number>(() => loadStoredToolkits());
-  const toolkitsRef = useRef<number>(toolkits);
-  toolkitsRef.current = toolkits;
+  const [hasGardeningKit, setHasGardeningKit] = useState<boolean>(() =>
+    loadStoredBoolean(STORAGE_KEYS.HAS_GARDENING_KIT, false)
+  );
+  const hasGardeningKitRef = useRef<boolean>(hasGardeningKit);
+  hasGardeningKitRef.current = hasGardeningKit;
+
+  const [hasFishingKit, setHasFishingKit] = useState<boolean>(
+    () =>
+      loadStoredBoolean(STORAGE_KEYS.HAS_FISHING_KIT, false) ||
+      furnitureRef.current.some((f) => f.type === 'fishing_rod')
+  );
+  const hasFishingKitRef = useRef<boolean>(hasFishingKit);
+  hasFishingKitRef.current = hasFishingKit;
+
+  const [starterSeeds, setStarterSeeds] = useState<{ carrot: number; tomato: number }>(() =>
+    loadStoredStarterSeeds()
+  );
+  const starterSeedsRef = useRef<{ carrot: number; tomato: number }>(starterSeeds);
+  starterSeedsRef.current = starterSeeds;
+
+  const [kitNoticeBanner, setKitNoticeBanner] = useState<string | null>(null);
+  const kitBannerTimerRef = useRef<number | null>(null);
 
   const [houseBillState, setHouseBillState] = useState<HouseBillState>(() =>
     loadStoredHouseBills()
@@ -1170,7 +1239,12 @@ export default function App() {
   houseBillStateRef.current = houseBillState;
 
   const [dailyWishes, setDailyWishes] = useState<DailyWish[]>(() =>
-    loadStoredDailyWishes(petRef.current, furnitureRef.current, dirtyDishesRef.current)
+    loadStoredDailyWishes(
+      petRef.current,
+      furnitureRef.current,
+      dirtyDishesRef.current,
+      hasGardeningKitRef.current
+    )
   );
   const dailyWishesRef = useRef<DailyWish[]>(dailyWishes);
   dailyWishesRef.current = dailyWishes;
@@ -1255,6 +1329,11 @@ export default function App() {
     furnitureId: string | null;
     phase: DiaryViewPhase;
   }>({ open: false, furnitureId: null, phase: 'choice' });
+  const [repairModal, setRepairModal] = useState<{
+    open: boolean;
+    furnitureId: string | null;
+    initialMode: 'choice' | 'minigame';
+  }>({ open: false, furnitureId: null, initialMode: 'choice' });
 
   const [placingType, setPlacingType] = useState<FurnitureType | null>(null);
   const [movingFurnitureId, setMovingFurnitureId] = useState<string | null>(null);
@@ -1302,13 +1381,17 @@ export default function App() {
       if (hudBubbleTimersRef.current.clear !== undefined) {
         window.clearTimeout(hudBubbleTimersRef.current.clear);
       }
+      const fadeMs =
+        clean.length > 50
+          ? Math.min(7000, 5000 + Math.round((clean.length - 50) * 35))
+          : 4600;
       setHudBubble({ text: clean, kind, visible: true });
       hudBubbleTimersRef.current.fade = window.setTimeout(() => {
         setHudBubble((prev) => (prev ? { ...prev, visible: false } : null));
-      }, 4200);
+      }, fadeMs);
       hudBubbleTimersRef.current.clear = window.setTimeout(() => {
         setHudBubble(null);
-      }, 4650);
+      }, fadeMs + 450);
     },
     []
   );
@@ -1326,8 +1409,10 @@ export default function App() {
 
   useEffect(() => {
     const syncBattery = () => {
-      setSocialBattery(readSocialBattery());
-      setQuickGigCharges(readQuickGigCharges());
+      const nowMs = Date.now();
+      setSocialBattery(readSocialBattery(nowMs));
+      setQuickGigCharges(readQuickGigCharges(nowMs));
+      setQuickGigHourlyCap(readQuickGigHourlyCap(nowMs));
     };
     syncBattery();
     const timer = window.setInterval(syncBattery, 1000);
@@ -1457,11 +1542,27 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.TOOLKITS, JSON.stringify(toolkits));
+      localStorage.setItem(STORAGE_KEYS.HAS_GARDENING_KIT, JSON.stringify(hasGardeningKit));
     } catch {
       // Ignore quota errors
     }
-  }, [toolkits]);
+  }, [hasGardeningKit]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.HAS_FISHING_KIT, JSON.stringify(hasFishingKit));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [hasFishingKit]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.STARTER_SEEDS, JSON.stringify(starterSeeds));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [starterSeeds]);
 
   useEffect(() => {
     try {
@@ -1689,6 +1790,7 @@ export default function App() {
         hasComputer: furn.some((f) => f.type === 'computer'),
         hasEasel: furn.some((f) => f.type === 'easel'),
         hasBath: furn.some((f) => isBathFurniture(f.type)),
+        hasGardeningKit: hasGardeningKitRef.current,
       },
       existing ?? dailyWishesRef.current
     );
@@ -1831,36 +1933,58 @@ export default function App() {
     []
   );
 
+  const showKitNoticeBanner = useCallback((msg: string) => {
+    setKitNoticeBanner(msg);
+    if (kitBannerTimerRef.current !== null) {
+      window.clearTimeout(kitBannerTimerRef.current);
+    }
+    kitBannerTimerRef.current = window.setTimeout(() => {
+      setKitNoticeBanner(null);
+      kitBannerTimerRef.current = null;
+    }, 4500);
+  }, []);
+
   const recordFurnitureUsage = useCallback(
     (furnitureId: string) => {
       const target = furnitureRef.current.find((f) => f.id === furnitureId);
       if (!target || !isBreakableFurniture(target.type) || target.isBroken) return;
-      const nextWear = (target.wearCount ?? 0) + 1;
-      const broke = shouldBreakAfterUse(target.type, nextWear);
+      const pet = petRef.current;
+      const hasCarefulTouch = Boolean(
+        pet.unlockedHappinessRewards?.includes('stainless_steel') ||
+          (pet.happinessPoints ?? 0) >= 300
+      );
+      const dmgResult = applyHiddenFurnitureDamage(target.damage ?? 0, hasCarefulTouch);
       const updated = furnitureRef.current.map((item) =>
-        item.id === furnitureId ? { ...item, wearCount: nextWear, isBroken: broke } : item
+        item.id === furnitureId
+          ? {
+              ...item,
+              damage: dmgResult.nextDamage,
+              wearCount: dmgResult.nextDamage,
+              isBroken: dmgResult.broke,
+            }
+          : item
       );
       furnitureRef.current = updated;
       setFurniture(updated);
-      if (broke) {
+      if (dmgResult.broke) {
         soundFx.playStartle();
         spawnParticleBurst(
           target.x,
           target.y - 10,
-          target.type === 'shower_basic' || target.type === 'kitchen_sink' ? 'water' : 'star',
-          6
+          isWaterBrokenStyle(target.type) ? 'water' : 'star',
+          7
         );
         const name = FURNITURE_CATALOG[target.type].shortName;
         addFloatingNotice(target.x, target.y - 30, `⚠️ ${name} quebrou!`, '#DC2626');
-        const pet = petRef.current;
         pet.bubbleText = `Eita! ${name} quebrou e precisa de conserto!`;
         pet.bubbleKind = 'speech';
-        pet.bubbleTimer = 4.0;
+        pet.bubbleTimer = 4.2;
         lastSpokenBubbleRef.current = pet.bubbleText;
         refreshDailyWishes();
+        persistPetSnapshot(pet);
       }
     },
-    [addFloatingNotice, refreshDailyWishes, spawnParticleBurst]
+    [addFloatingNotice, persistPetSnapshot, refreshDailyWishes, spawnParticleBurst]
   );
 
   const syncBillsAndCheck = useCallback(
@@ -1908,6 +2032,7 @@ export default function App() {
       const now = Date.now();
       setSocialBattery(readSocialBattery(now));
       setQuickGigCharges(readQuickGigCharges(now));
+      setQuickGigHourlyCap(readQuickGigHourlyCap(now));
 
       if (!hasExistingSave()) return;
       if (now - lastOfflineSyncAtRef.current < 1200) return;
@@ -2065,7 +2190,7 @@ export default function App() {
         summaryLines.push(`${readyCount} canteiro(s) da horta ficaram prontos para colher!`);
       }
 
-      // 4. Proportional needs update with 15% safety floor (Aço Inoxidável = 0.75x decay)
+      // 4. Proportional needs update with 15% safety floor (Toque Cuidadoso = 0.75x decay)
       if (elapsedSec >= 5) {
         const workFactor = pet.state === 'WORKING' ? 0.3 : 1;
         const stainlessFactor = pet.unlockedHappinessRewards?.includes('stainless_steel') ? 0.75 : 1;
@@ -2294,6 +2419,7 @@ export default function App() {
     }
     editDraggingRef.current = false;
     editDraftPosRef.current = null;
+    pendingStarterSeedRef.current = null;
     setEditDraftPos(null);
     setPlacingType(null);
     setMovingFurnitureId(null);
@@ -3606,6 +3732,7 @@ export default function App() {
             pet: petRef.current,
             furniture: furnitureRef.current,
             gardenPlots: gardenPlotsRef.current,
+            hasGardeningKit: hasGardeningKitRef.current,
             activeSeedToPlant: activeSeedRef.current,
             hoveredPlotId: hoveredPlotIdRef.current,
             hoveredGate: hoveredGateRef.current,
@@ -3998,16 +4125,21 @@ export default function App() {
         return next;
       });
       const updated = furnitureRef.current.map((item) =>
-        item.id === furnitureId ? { ...item, isBroken: false, wearCount: 0 } : item
+        item.id === furnitureId ? { ...item, isBroken: false, wearCount: 0, damage: 0 } : item
       );
       furnitureRef.current = updated;
       setFurniture(updated);
+      setRepairModal((prev) =>
+        prev.furnitureId === furnitureId
+          ? { open: false, furnitureId: null, initialMode: 'choice' }
+          : prev
+      );
       soundFx.playRepairSuccess();
       spawnParticleBurst(target.x, target.y - 10, 'star', 8);
       addFloatingNotice(
         target.x,
         target.y - 30,
-        `🛠️ Técnico consertou! (-${TECHNICIAN_REPAIR_COST} moedas)`,
+        `👷 Técnico consertou! (-${TECHNICIAN_REPAIR_COST} moedas)`,
         '#059669'
       );
       completeWish('repair_object');
@@ -4016,71 +4148,49 @@ export default function App() {
     [addFloatingNotice, completeWish, refreshDailyWishes, spawnParticleBurst]
   );
 
-  const handleRepairWithToolkit = useCallback(
-    (furnitureId: string) => {
+  const handleOpenRepairChoice = useCallback((furnitureId: string) => {
+    setSelectedFurnitureId(null);
+    setRepairModal({ open: true, furnitureId, initialMode: 'choice' });
+  }, []);
+
+  const handleOpenRepairMinigame = useCallback((furnitureId: string) => {
+    setSelectedFurnitureId(null);
+    setRepairModal({ open: true, furnitureId, initialMode: 'minigame' });
+  }, []);
+
+  const handleRepairMinigameSuccess = useCallback(
+    (furnitureId: string, xpGained: number) => {
       const target = furnitureRef.current.find((f) => f.id === furnitureId);
-      if (!target || !target.isBroken) return;
+      if (!target) return;
       const pet = petRef.current;
-      if (pet.state === 'WORKING') {
-        addFloatingNotice(pet.x, pet.y - 28, 'Pet trabalhando agora!', '#D97706');
-        return;
-      }
-      if (toolkitsRef.current <= 0) {
-        addFloatingNotice(target.x, target.y - 28, 'Sem Kit! Compre na Loja (45🪙).', '#DC2626');
-        return;
-      }
-
-      setToolkits((prev) => {
-        const next = Math.max(0, prev - 1);
-        toolkitsRef.current = next;
-        return next;
-      });
-
-      const mecanicaLevel = getSkillProgress(pet.skills?.mecanica ?? 0).level;
-      const chance = getToolkitRepairChance(pet.traits, mecanicaLevel);
-      if (Math.random() <= chance) {
-        const updated = furnitureRef.current.map((item) =>
-          item.id === furnitureId ? { ...item, isBroken: false, wearCount: 0 } : item
-        );
-        furnitureRef.current = updated;
-        setFurniture(updated);
-        applyTraitGain(pet, 'nerd', 2);
-        applyTraitGain(pet, 'trabalhador', 2);
-        const affGain = applyAffinityGain(pet, 3);
-        awardWorkXpAndCheckPromotion(15);
-        awardSkillXp('mecanica', 15, target);
-        soundFx.playRepairSuccess();
-        spawnParticleBurst(target.x, target.y - 10, 'star', 8);
-        pet.secondsWithoutAttention = 0;
-        pet.bubbleText = '🔧 Consertei sozinho com o Kit! (+15 XP)!';
-        pet.bubbleKind = 'speech';
-        pet.bubbleTimer = 3.8;
-        lastSpokenBubbleRef.current = pet.bubbleText;
-        pushPetMemory(
-          pet,
-          `Consertei ${FURNITURE_CATALOG[target.type].shortName} usando o Kit de Ferramentas!`
-        );
-        addFloatingNotice(
-          target.x,
-          target.y - 30,
-          `🔧 Consertado! +15 XP · +${affGain} Afinidade`,
-          '#059669'
-        );
-        completeWish('repair_object');
-        refreshDailyWishes();
-        persistPetSnapshot(pet);
-      } else {
-        applyTraitGain(pet, 'trabalhador', 1);
-        awardSkillXp('mecanica', 2, target);
-        soundFx.playRepairFail();
-        pet.secondsWithoutAttention = 0;
-        pet.bubbleText = 'Ops, a chave escapou! Tente outro Kit ou chame o Técnico!';
-        pet.bubbleKind = 'speech';
-        pet.bubbleTimer = 3.6;
-        lastSpokenBubbleRef.current = pet.bubbleText;
-        addFloatingNotice(target.x, target.y - 28, 'Conserto falhou! (+2 XP Mecânica)', '#D97706');
-        persistPetSnapshot(pet);
-      }
+      const updated = furnitureRef.current.map((item) =>
+        item.id === furnitureId ? { ...item, isBroken: false, wearCount: 0, damage: 0 } : item
+      );
+      furnitureRef.current = updated;
+      setFurniture(updated);
+      applyTraitGain(pet, 'nerd', 2);
+      applyTraitGain(pet, 'trabalhador', 2);
+      const affGain = applyAffinityGain(pet, 3);
+      awardWorkXpAndCheckPromotion(12);
+      awardSkillXp('mecanica', xpGained || REPAIR_XP_REWARD, target);
+      soundFx.playRepairSuccess();
+      spawnParticleBurst(target.x, target.y - 10, 'star', 8);
+      pet.secondsWithoutAttention = 0;
+      const label = FURNITURE_CATALOG[target.type].shortName;
+      pet.bubbleText = `🔧 Consertei ${label} sozinho! (+${xpGained || REPAIR_XP_REWARD} XP Mecânica)`;
+      pet.bubbleKind = 'speech';
+      pet.bubbleTimer = 4.0;
+      lastSpokenBubbleRef.current = pet.bubbleText;
+      pushPetMemory(pet, `Consertei ${label} com minhas próprias mãos!`);
+      addFloatingNotice(
+        target.x,
+        target.y - 30,
+        `🔧 Consertado! +${xpGained || REPAIR_XP_REWARD} XP · +${affGain} Afinidade`,
+        '#059669'
+      );
+      completeWish('repair_object');
+      refreshDailyWishes();
+      persistPetSnapshot(pet);
     },
     [
       addFloatingNotice,
@@ -4095,37 +4205,67 @@ export default function App() {
     ]
   );
 
-  const handleMaintainFurniture = useCallback(
-    (furnitureId: string) => {
+  const handleRepairMinigameFail = useCallback(
+    (furnitureId: string, xpGained: number) => {
       const target = furnitureRef.current.find((f) => f.id === furnitureId);
-      if (!target || !isBreakableFurniture(target.type) || target.isBroken) return;
+      const pet = petRef.current;
+      applyTraitGain(pet, 'trabalhador', 1);
+      awardSkillXp('mecanica', xpGained || REPAIR_TRY_XP_REWARD, target ?? pet);
+      soundFx.playRepairFail();
+      pet.secondsWithoutAttention = 0;
+      pet.bubbleText = 'Ops, quase consegui! Posso tentar de novo ou chamar o Técnico!';
+      pet.bubbleKind = 'speech';
+      pet.bubbleTimer = 3.6;
+      lastSpokenBubbleRef.current = pet.bubbleText;
+      addFloatingNotice(
+        target?.x ?? pet.x,
+        (target?.y ?? pet.y) - 28,
+        `Quase! +${xpGained || REPAIR_TRY_XP_REWARD} XP Mecânica`,
+        '#D97706'
+      );
+      persistPetSnapshot(pet);
+    },
+    [addFloatingNotice, applyTraitGain, awardSkillXp, persistPetSnapshot]
+  );
+
+  const handleWatchTv = useCallback(
+    (tvId: string) => {
+      const target = furnitureRef.current.find((f) => f.id === tvId && f.type === 'tv');
+      if (!target) return;
+      if (target.isBroken) {
+        handleOpenRepairChoice(tvId);
+        return;
+      }
+      if (houseBillStateRef.current.powerWaterCut && isBlockedByUtilityCut('tv')) {
+        addFloatingNotice(target.x, target.y - 28, '⚡ Luz cortada! Pague a conta.', '#DC2626');
+        return;
+      }
       const pet = petRef.current;
       if (pet.state === 'WORKING') {
         addFloatingNotice(pet.x, pet.y - 28, 'Pet trabalhando agora!', '#D97706');
         return;
       }
-      if (pet.energy < 12) {
-        addFloatingNotice(pet.x, pet.y - 28, '⚡ Energia baixa para calibrar (mín. 12%)', '#DC2626');
-        return;
-      }
       pet.secondsWithoutAttention = 0;
-      pet.energy = Math.max(0, pet.energy - 8);
-      const updated = furnitureRef.current.map((item) =>
-        item.id === furnitureId ? { ...item, wearCount: 0 } : item
-      );
-      furnitureRef.current = updated;
-      setFurniture(updated);
-      soundFx.playRepairSuccess();
-      spawnParticleBurst(target.x, target.y - 10, 'star', 5);
-      awardSkillXp('mecanica', 10, target);
-      pet.bubbleText = `🔧 Calibrei e lubrifiquei ${FURNITURE_CATALOG[target.type].shortName}!`;
+      pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 12);
+      pet.inspiration = Math.min(100, pet.inspiration + 8);
+      if (pet.grumpyTimer > 0) pet.grumpyTimer = Math.max(0, pet.grumpyTimer - 6);
+      pet.happyEyesTimer = Math.max(pet.happyEyesTimer, 1.8);
+      pet.bubbleText = '📺 Adoro assistir um filminho na TV da sala!';
       pet.bubbleKind = 'speech';
-      pet.bubbleTimer = 3.2;
+      pet.bubbleTimer = 3.5;
       lastSpokenBubbleRef.current = pet.bubbleText;
-      setHudStats((prev) => ({ ...prev, energy: pet.energy }));
+      soundFx.playCoin();
+      recordFurnitureUsage(tvId);
+      addFloatingNotice(target.x, target.y - 28, '📺 +12 Mental · +8 Felicidade', '#0284C7');
+      setHudStats((prev) => ({
+        ...prev,
+        mentalEnergy: pet.mentalEnergy,
+        inspiration: pet.inspiration,
+        mood: describePetMood(pet),
+      }));
       persistPetSnapshot(pet);
     },
-    [addFloatingNotice, awardSkillXp, persistPetSnapshot, spawnParticleBurst]
+    [addFloatingNotice, handleOpenRepairChoice, persistPetSnapshot, recordFurnitureUsage]
   );
 
   const handleSellFurniture = useCallback(
@@ -4631,7 +4771,7 @@ export default function App() {
         // Queimou tudo: breaks the stove and -10% Higiene, +2 XP Culinária
         if (stove) {
           const updated = furnitureRef.current.map((item) =>
-            item.id === stove.id ? { ...item, isBroken: true } : item
+            item.id === stove.id ? { ...item, isBroken: true, damage: 100, wearCount: 100 } : item
           );
           furnitureRef.current = updated;
           setFurniture(updated);
@@ -4723,24 +4863,48 @@ export default function App() {
     ]
   );
 
-  const handleBuyToolkit = useCallback(() => {
-    if (coinsRef.current < TOOLKIT_SHOP_PRICE) return;
+  const handleBuyGardeningKit = useCallback(() => {
+    if (hasGardeningKitRef.current || coinsRef.current < GARDENING_KIT_PRICE) return;
     setCoins((c) => {
-      const next = Math.max(0, c - TOOLKIT_SHOP_PRICE);
+      const next = Math.max(0, c - GARDENING_KIT_PRICE);
       coinsRef.current = next;
       return next;
     });
-    setToolkits((prev) => {
-      const next = prev + 1;
-      toolkitsRef.current = next;
-      return next;
-    });
+    hasGardeningKitRef.current = true;
+    setHasGardeningKit(true);
+    const nextStarter = {
+      carrot: starterSeedsRef.current.carrot + 2,
+      tomato: starterSeedsRef.current.tomato + 1,
+    };
+    starterSeedsRef.current = nextStarter;
+    setStarterSeeds(nextStarter);
     soundFx.playCoin();
+    soundFx.playPlace();
+    refreshDailyWishes();
     addFloatingNotice(
       petRef.current.x,
       petRef.current.y - 30,
-      '+1 🔧 Kit de Ferramentas!',
-      '#D97706'
+      '🌱 Kit de Jardinagem! Horta liberada + 3 Sementes',
+      '#16A34A'
+    );
+  }, [addFloatingNotice, refreshDailyWishes]);
+
+  const handleBuyFishingKit = useCallback(() => {
+    if (hasFishingKitRef.current || coinsRef.current < FISHING_KIT_PRICE) return;
+    setCoins((c) => {
+      const next = Math.max(0, c - FISHING_KIT_PRICE);
+      coinsRef.current = next;
+      return next;
+    });
+    hasFishingKitRef.current = true;
+    setHasFishingKit(true);
+    soundFx.playCoin();
+    soundFx.playPlace();
+    addFloatingNotice(
+      petRef.current.x,
+      petRef.current.y - 30,
+      '🎣 Kit de Pesca liberado! Vá até o lago pescar!',
+      '#0284C7'
     );
   }, [addFloatingNotice]);
 
@@ -4838,6 +5002,10 @@ export default function App() {
   };
 
   const handleBuySeed = (seed: SeedType) => {
+    if (!hasGardeningKitRef.current) {
+      showKitNoticeBanner('Compre o Kit de Jardinagem na Loja para preparar a terra e plantar');
+      return;
+    }
     const info = SEED_CATALOG[seed];
     if (coinsRef.current < info.price) return;
     cancelPlacementOrSeed();
@@ -4846,11 +5014,27 @@ export default function App() {
       coinsRef.current = next;
       return next;
     });
+    pendingStarterSeedRef.current = null;
     seedPaidPriceRef.current = info.price;
     setActiveSeedToPlant(seed);
     setSelectedFurnitureId(null);
     setShopOpen(false);
     soundFx.playCoin();
+  };
+
+  const handlePlantStarterSeed = (seed: 'carrot' | 'tomato') => {
+    if (!hasGardeningKitRef.current) {
+      showKitNoticeBanner('Compre o Kit de Jardinagem na Loja para preparar a terra e plantar');
+      return;
+    }
+    if ((starterSeedsRef.current[seed] || 0) <= 0) return;
+    cancelPlacementOrSeed();
+    pendingStarterSeedRef.current = seed;
+    seedPaidPriceRef.current = 0;
+    setActiveSeedToPlant(seed);
+    setSelectedFurnitureId(null);
+    setShopOpen(false);
+    soundFx.playPlace();
   };
 
   const handleEquipAccessory = useCallback(
@@ -5032,16 +5216,33 @@ export default function App() {
     xpEarned: number;
   }) => {
     const pet = petRef.current;
-    setCoins((c) => {
-      const next = c + coinsEarned;
-      coinsRef.current = next;
-      return next;
+    const capRes = recordQuickGigHourlyCoins(coinsEarned, Date.now());
+    setQuickGigHourlyCap({
+      coinsEarned: capRes.coinsEarned,
+      capCoins: capRes.capCoins,
+      remainingCoins: capRes.remainingCoins,
+      windowStartAt: capRes.windowStartAt,
+      resetInMs: capRes.resetInMs,
     });
-    soundFx.playCoin();
+    const awardedCoins = capRes.grantedCoins;
+    if (awardedCoins > 0) {
+      setCoins((c) => {
+        const next = c + awardedCoins;
+        coinsRef.current = next;
+        return next;
+      });
+      soundFx.playCoin();
+    } else {
+      soundFx.playPlace();
+    }
     const promo = awardWorkXpAndCheckPromotion(xpEarned);
     applyTraitGain(pet, 'trabalhador', 2);
     pet.secondsWithoutAttention = 0;
     pet.happyEyesTimer = Math.max(pet.happyEyesTimer, 2.2);
+
+    const coinLabel = capRes.capped
+      ? `+${awardedCoins}🪙 (teto ${capRes.capCoins}/h)`
+      : `+${awardedCoins}🪙`;
 
     if (gigId === 'neighborhood_clean') {
       pet.hygiene = Math.min(100, (pet.hygiene ?? 100) + 6);
@@ -5052,17 +5253,20 @@ export default function App() {
       addFloatingNotice(
         pet.x,
         pet.y - 36,
-        `🧹 +${coinsEarned}🪙 · +12 XP Mecânica · +6% Higiene!`,
+        `🧹 ${coinLabel} · +12 XP Mecânica · +6% Higiene!`,
         '#059669'
       );
       pushPetMemory(
         pet,
-        `Limpei a vizinhança (${scoreCount} sujeiras) e ganhei +${coinsEarned} moedas!`
+        `Limpei a vizinhança (${scoreCount} sujeiras) e ganhei +${awardedCoins} moedas!`
       );
       if (!promo.promoted) {
-        pet.bubbleText = `Calçada brilhando! Limpei ${scoreCount} itens e ganhei +${coinsEarned} moedas!`;
+        pet.bubbleText =
+          awardedCoins > 0
+            ? `Calçada brilhando! Limpei ${scoreCount} itens e ganhei +${awardedCoins} moedas!`
+            : `Calçada brilhando! Limpei ${scoreCount} itens e treinei Mecânica (teto 180🪙/h atingido).`;
         pet.bubbleKind = 'speech';
-        pet.bubbleTimer = 4.2;
+        pet.bubbleTimer = 5.2;
         lastSpokenBubbleRef.current = pet.bubbleText;
       }
     } else if (gigId === 'digital_freelance') {
@@ -5071,34 +5275,40 @@ export default function App() {
       addFloatingNotice(
         pet.x,
         pet.y - 36,
-        `💻 +${coinsEarned}🪙 · +12 XP Lógica · +${xpEarned} XP Profissional!`,
+        `💻 ${coinLabel} · +12 XP Lógica · +${xpEarned} XP Profissional!`,
         '#4F46E5'
       );
       pushPetMemory(
         pet,
-        `Completei ${scoreCount} tarefas de Freelance Digital e ganhei +${coinsEarned} moedas!`
+        `Completei ${scoreCount} tarefas de Freelance Digital e ganhei +${awardedCoins} moedas!`
       );
       if (!promo.promoted) {
-        pet.bubbleText = `Código entregue! Fiz ${scoreCount} correções e ganhei +${coinsEarned} moedas!`;
+        pet.bubbleText =
+          awardedCoins > 0
+            ? `Código entregue! Fiz ${scoreCount} correções e ganhei +${awardedCoins} moedas!`
+            : `Código entregue! Fiz ${scoreCount} correções e ganhei XP de Lógica (teto 180🪙/h atingido).`;
         pet.bubbleKind = 'speech';
-        pet.bubbleTimer = 4.2;
+        pet.bubbleTimer = 5.2;
         lastSpokenBubbleRef.current = pet.bubbleText;
       }
     } else {
       addFloatingNotice(
         pet.x,
         pet.y - 36,
-        `📦 +${coinsEarned} moedas · +${xpEarned} XP Profissional!`,
+        `📦 ${coinLabel} · +${xpEarned} XP Profissional!`,
         '#D97706'
       );
       pushPetMemory(
         pet,
-        `Fiz o Bico Separador Express (${scoreCount} encomendas) e ganhei +${coinsEarned} moedas!`
+        `Fiz o Bico Separador Express (${scoreCount} encomendas) e ganhei +${awardedCoins} moedas!`
       );
       if (!promo.promoted) {
-        pet.bubbleText = `Bico concluído! Organizei ${scoreCount} encomendas e ganhei +${coinsEarned} moedas!`;
+        pet.bubbleText =
+          awardedCoins > 0
+            ? `Bico concluído! Organizei ${scoreCount} encomendas e ganhei +${awardedCoins} moedas!`
+            : `Bico concluído! Organizei ${scoreCount} encomendas e ganhei XP (teto 180🪙/h atingido).`;
         pet.bubbleKind = 'speech';
-        pet.bubbleTimer = 4.2;
+        pet.bubbleTimer = 5.2;
         lastSpokenBubbleRef.current = pet.bubbleText;
       }
     }
@@ -5329,6 +5539,12 @@ export default function App() {
 
   const startLakeFishing = useCallback(
     (pos?: { x: number; y: number }) => {
+      if (!hasFishingKitRef.current) {
+        const msg = 'Compre o Kit de Pesca na Loja (95 moedas) para pescar no lago!';
+        addFloatingNotice(pos?.x ?? 1142.5, (pos?.y ?? 262.5) - 20, `🔒 ${msg}`, '#0284C7');
+        showKitNoticeBanner(`🎣 ${msg}`);
+        return;
+      }
       const pet = petRef.current;
       if (pet.state === 'WORKING') {
         addFloatingNotice(pet.x, pet.y - 28, 'Pet trabalhando agora!', '#D97706');
@@ -5362,7 +5578,13 @@ export default function App() {
       setHudStats((prev) => ({ ...prev, energy: pet.energy }));
       persistPetSnapshot(pet);
     },
-    [addFloatingNotice, persistPetSnapshot, rollFreeWillAcceptance, triggerFreeWillRefusal]
+    [
+      addFloatingNotice,
+      persistPetSnapshot,
+      rollFreeWillAcceptance,
+      showKitNoticeBanner,
+      triggerFreeWillRefusal,
+    ]
   );
 
   const handleOpenFishingGame = useCallback(
@@ -5817,6 +6039,7 @@ export default function App() {
       foodStock: item.type === 'fridge' ? totalStarterFood : item.foodStock,
       maxFoodStock: item.type === 'fridge' ? Math.max(8, totalStarterFood) : item.maxFoodStock,
       wearCount: 0,
+      damage: 0,
       isBroken: false,
     }));
     const starterGarden = DEFAULT_GARDEN_PLOTS.map((plot) => ({ ...plot }));
@@ -5829,6 +6052,7 @@ export default function App() {
         hasComputer: starterFurniture.some((f) => f.type === 'computer'),
         hasEasel: starterFurniture.some((f) => f.type === 'easel'),
         hasBath: starterFurniture.some((f) => isBathFurniture(f.type)),
+        hasGardeningKit: false,
       },
       []
     );
@@ -5841,7 +6065,9 @@ export default function App() {
     fridgeInventoryRef.current = starterInv;
     pantryRef.current = starterPantry;
     knownRecipesRef.current = starterKnownRecipes;
-    toolkitsRef.current = 0;
+    hasGardeningKitRef.current = false;
+    hasFishingKitRef.current = false;
+    starterSeedsRef.current = { carrot: 0, tomato: 0 };
     houseBillStateRef.current = freshBillState;
     dailyWishesRef.current = freshWishes;
 
@@ -5851,12 +6077,15 @@ export default function App() {
     setFridgeInventory(starterInv);
     setPantry(starterPantry);
     setKnownRecipes(starterKnownRecipes);
-    setToolkits(0);
+    setHasGardeningKit(false);
+    setHasFishingKit(false);
+    setStarterSeeds({ carrot: 0, tomato: 0 });
     setHouseBillState(freshBillState);
     setDailyWishes(freshWishes);
     setFridgeModalId(null);
     setCookingStoveId(null);
     setActiveCookingSession(null);
+    setRepairModal({ open: false, furnitureId: null, initialMode: 'choice' });
     setLakeActionOpen(false);
     setActiveFishingFish(null);
     setMailboxOpen(false);
@@ -5871,6 +6100,7 @@ export default function App() {
     setEditDraftPos(null);
     editDraftPosRef.current = null;
     editDraggingRef.current = false;
+    pendingStarterSeedRef.current = null;
     setActiveSeedToPlant(null);
     placingPaidPriceRef.current = 0;
     seedPaidPriceRef.current = 0;
@@ -5894,10 +6124,12 @@ export default function App() {
     setLakeCooldownEndTime(0);
     setEspressoCooldownEndTime(0);
     setQuickGigCharges(resetQuickGigCharges());
+    setQuickGigHourlyCap(resetQuickGigHourlyCap());
     freeWillStreakRef.current = 0;
     resetHappinessDecayClock();
     setQuickGigOpen(false);
     setSoccerCooldownBanner(null);
+    setKitNoticeBanner(null);
     const starterAcc = freshPet.appearance.accessory;
     setUnlockedAccessories(starterAcc && starterAcc !== 'none' ? [starterAcc] : []);
     setEquippedAccessory(starterAcc);
@@ -5952,7 +6184,9 @@ export default function App() {
       localStorage.removeItem(STORAGE_KEYS.KNOWN_RECIPES);
       localStorage.removeItem(STORAGE_KEYS.DAILY_WISHES);
       localStorage.removeItem(STORAGE_KEYS.HOUSE_BILLS);
-      localStorage.removeItem(STORAGE_KEYS.TOOLKITS);
+      localStorage.removeItem(STORAGE_KEYS.HAS_GARDENING_KIT);
+      localStorage.removeItem(STORAGE_KEYS.HAS_FISHING_KIT);
+      localStorage.removeItem(STORAGE_KEYS.STARTER_SEEDS);
       localStorage.removeItem(STORAGE_KEYS.LEGACY_LAST_PET);
       localStorage.removeItem(STORAGE_KEYS.LEGACY_LAST_PRAISE);
       localStorage.removeItem(STORAGE_KEYS.LEGACY_LAST_SOCCER);
@@ -5983,8 +6217,13 @@ export default function App() {
       return;
     }
 
-    // 3. Planting bought seed in a backyard plot
+    // 3. Planting bought or starter seed in a backyard plot
     if (activeSeedRef.current) {
+      if (!hasGardeningKitRef.current) {
+        cancelPlacementOrSeed();
+        showKitNoticeBanner('Compre o Kit de Jardinagem na Loja para preparar a terra e plantar');
+        return;
+      }
       const seed = activeSeedRef.current;
       const plot = findPlotAt(worldPos);
       if (!plot) {
@@ -6003,6 +6242,16 @@ export default function App() {
       );
       gardenPlotsRef.current = updated;
       setGardenPlots(updated);
+      if (pendingStarterSeedRef.current && pendingStarterSeedRef.current === seed) {
+        const starterKey = pendingStarterSeedRef.current;
+        pendingStarterSeedRef.current = null;
+        const nextStarter = {
+          ...starterSeedsRef.current,
+          [starterKey]: Math.max(0, (starterSeedsRef.current[starterKey] || 0) - 1),
+        };
+        starterSeedsRef.current = nextStarter;
+        setStarterSeeds(nextStarter);
+      }
       petRef.current.secondsWithoutAttention = 0;
       seedPaidPriceRef.current = 0;
       setActiveSeedToPlant(null);
@@ -6342,6 +6591,12 @@ export default function App() {
           return;
         }
         if (!plot.seed) {
+          if (!hasGardeningKitRef.current) {
+            const msg = 'Compre o Kit de Jardinagem na Loja para preparar a terra e plantar';
+            addFloatingNotice(plot.x, plot.y - 26, `🌱 ${msg}`, '#D97706');
+            showKitNoticeBanner(`🌱 ${msg}`);
+            return;
+          }
           setShopInitialTab('garden');
           setShopOpen(true);
           return;
@@ -6377,10 +6632,14 @@ export default function App() {
           setFridgeModalId(hit.id);
         } else if (isStoveFurniture(hit.type)) {
           setCookingStoveId(hit.id);
+        } else if (hit.isBroken && isBreakableFurniture(hit.type)) {
+          handleOpenRepairChoice(hit.id);
         } else if (hit.type === 'easel') {
           setEaselModalOpen(true);
         } else if (hit.type === 'diary') {
           handleOpenDiaryModal(hit.id);
+        } else if (hit.type === 'tv') {
+          handleWatchTv(hit.id);
         } else if (hit.type === 'ball') {
           handleOpenPenaltyGame({ x: hit.x, y: hit.y });
         } else if (hit.type === 'fishing_rod') {
@@ -6491,6 +6750,7 @@ export default function App() {
       AUTO_PAINT_STORAGE_KEY,
       SOUND_VOLUME_STORAGE_KEY,
       QUICK_GIG_CHARGES_STORAGE_KEY,
+      QUICK_GIG_HOURLY_CAP_STORAGE_KEY,
       HAPPINESS_DECAY_STORAGE_KEY,
     ];
     try {
@@ -6575,6 +6835,7 @@ export default function App() {
           AUTO_PAINT_STORAGE_KEY,
           SOUND_VOLUME_STORAGE_KEY,
           QUICK_GIG_CHARGES_STORAGE_KEY,
+          QUICK_GIG_HOURLY_CAP_STORAGE_KEY,
           HAPPINESS_DECAY_STORAGE_KEY,
         ]);
 
@@ -6620,17 +6881,25 @@ export default function App() {
               typeof item.id === 'string' &&
               VALID_FURNITURE_TYPES.has(item.type)
           )
-          .map((item) => ({
-            ...item,
-            foodStock: item.type === 'fridge' ? totalFood : item.foodStock,
-            maxFoodStock:
-              item.type === 'fridge' ? Math.max(8, totalFood) : item.maxFoodStock,
-            wearCount:
-              typeof item.wearCount === 'number' && item.wearCount >= 0
-                ? item.wearCount
-                : 0,
-            isBroken: Boolean(item.isBroken),
-          }));
+          .map((item) => {
+            const legacyWear =
+              typeof item.wearCount === 'number' && item.wearCount >= 0 ? item.wearCount : 0;
+            const damage =
+              typeof item.damage === 'number' && item.damage >= 0
+                ? Math.min(100, item.damage)
+                : item.isBroken
+                  ? 100
+                  : Math.min(95, legacyWear * 12);
+            return {
+              ...item,
+              foodStock: item.type === 'fridge' ? totalFood : item.foodStock,
+              maxFoodStock:
+                item.type === 'fridge' ? Math.max(8, totalFood) : item.maxFoodStock,
+              damage,
+              wearCount: damage,
+              isBroken: Boolean(item.isBroken || damage >= 100),
+            };
+          });
         furnitureRef.current = restoredFurniture;
         setFurniture(restoredFurniture);
 
@@ -6654,9 +6923,19 @@ export default function App() {
         knownRecipesRef.current = restoredRecipes;
         setKnownRecipes(restoredRecipes);
 
-        const restoredToolkits = loadStoredToolkits();
-        toolkitsRef.current = restoredToolkits;
-        setToolkits(restoredToolkits);
+        const restoredGardeningKit = loadStoredBoolean(STORAGE_KEYS.HAS_GARDENING_KIT, false);
+        hasGardeningKitRef.current = restoredGardeningKit;
+        setHasGardeningKit(restoredGardeningKit);
+
+        const restoredFishingKit =
+          loadStoredBoolean(STORAGE_KEYS.HAS_FISHING_KIT, false) ||
+          restoredFurniture.some((f) => f.type === 'fishing_rod');
+        hasFishingKitRef.current = restoredFishingKit;
+        setHasFishingKit(restoredFishingKit);
+
+        const restoredStarterSeeds = loadStoredStarterSeeds();
+        starterSeedsRef.current = restoredStarterSeeds;
+        setStarterSeeds(restoredStarterSeeds);
 
         const restoredBills = loadStoredHouseBills();
         houseBillStateRef.current = restoredBills;
@@ -6665,10 +6944,12 @@ export default function App() {
         const restoredWishes = loadStoredDailyWishes(
           restoredPet,
           restoredFurniture,
-          restoredDishes
+          restoredDishes,
+          restoredGardeningKit
         );
         dailyWishesRef.current = restoredWishes;
         setDailyWishes(restoredWishes);
+        setRepairModal({ open: false, furnitureId: null, initialMode: 'choice' });
 
         const restoredArtworks = loadStoredArray<ArtworkEntry>(STORAGE_KEYS.ARTWORKS, []);
         artworksRef.current = restoredArtworks;
@@ -6742,6 +7023,7 @@ export default function App() {
           loadStoredTimestamp(STORAGE_KEYS.ESPRESSO_COOLDOWN_END)
         );
         setQuickGigCharges(readQuickGigCharges());
+        setQuickGigHourlyCap(readQuickGigHourlyCap());
         try {
           const streakRaw = localStorage.getItem(STORAGE_KEYS.FREE_WILL_STREAK);
           const n = streakRaw ? Number(streakRaw) : 0;
@@ -6856,6 +7138,7 @@ export default function App() {
     setFridgeModalId(null);
     setCookingStoveId(null);
     setActiveCookingSession(null);
+    setRepairModal({ open: false, furnitureId: null, initialMode: 'choice' });
     setLakeActionOpen(false);
     setPenaltyOpen(false);
     setFishingOpen(false);
@@ -6872,6 +7155,7 @@ export default function App() {
       }
       localStorage.removeItem('quickGigCooldownEndTime');
       localStorage.removeItem(QUICK_GIG_CHARGES_STORAGE_KEY);
+      localStorage.removeItem(QUICK_GIG_HOURLY_CAP_STORAGE_KEY);
       localStorage.removeItem(HAPPINESS_DECAY_STORAGE_KEY);
     } catch {
       // Ignore storage errors
@@ -6909,6 +7193,9 @@ export default function App() {
     : null;
   const activeStoveForModal = cookingStoveId
     ? furniture.find((f) => f.id === cookingStoveId && isStoveFurniture(f.type)) ?? null
+    : null;
+  const activeRepairFurniture = repairModal.furnitureId
+    ? furniture.find((f) => f.id === repairModal.furnitureId) ?? null
     : null;
   const cookingLevel = getSkillProgress(hudStats.skills.culinaria).level;
   const criatividadeLevel = getSkillProgress(hudStats.skills.criatividade).level;
@@ -7046,6 +7333,26 @@ export default function App() {
         </div>
       )}
 
+      {kitNoticeBanner && (
+        <div
+          role="status"
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-[53] w-[92vw] max-w-md bg-amber-50/98 backdrop-blur-md border-2 border-amber-400 text-[#2B2520] rounded-2xl px-4 py-2.5 shadow-xl flex items-center justify-between gap-3 text-xs font-semibold"
+        >
+          <span className="leading-snug">{kitNoticeBanner}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setKitNoticeBanner(null);
+              setShopInitialTab(kitNoticeBanner.includes('Pesca') ? 'minigames' : 'garden');
+              setShopOpen(true);
+            }}
+            className="px-2.5 py-1.5 rounded-xl bg-amber-600 text-white text-[11px] font-bold hover:bg-amber-700 cursor-pointer shrink-0"
+          >
+            Ir à Loja
+          </button>
+        </div>
+      )}
+
       {apiErrorBanner && (
         <div
           role="alert"
@@ -7157,19 +7464,18 @@ export default function App() {
           setSelectedFurnitureId(null);
         }}
         fridgeTotalCount={fridgeTotalCount}
-        toolkits={toolkits}
         utilitiesCut={houseBillState.powerWaterCut}
         hasUnpaidBill={hasUnpaidBill}
         onOpenFridge={(id) => setFridgeModalId(id)}
         onOpenCooking={(id) => setCookingStoveId(id)}
-        onMaintainFurniture={handleMaintainFurniture}
         onCallTechnician={handleCallTechnician}
-        onRepairWithToolkit={handleRepairWithToolkit}
+        onOpenRepairMinigame={handleOpenRepairMinigame}
         onOpenMailbox={() => setMailboxOpen(true)}
         onOpenDiary={handleOpenDiaryModal}
         onOpenCollabPaint={handleStartCollabPaintRequest}
         onEncourageSoloPaint={handleEncourageSoloPaint}
         onSuggestPcResearch={handleSuggestPcResearch}
+        onWatchTv={handleWatchTv}
         onOpenPenaltyGame={() =>
           handleOpenPenaltyGame(
             selectedFurniture ? { x: selectedFurniture.x, y: selectedFurniture.y } : undefined
@@ -7252,7 +7558,9 @@ export default function App() {
         coins={coins}
         hasFridge={hasFridge}
         fridgeInventory={fridgeInventory}
-        toolkits={toolkits}
+        hasGardeningKit={hasGardeningKit}
+        hasFishingKit={hasFishingKit}
+        starterSeeds={starterSeeds}
         pantry={pantry}
         knownRecipes={knownRecipes}
         cookingLevel={cookingLevel}
@@ -7269,10 +7577,12 @@ export default function App() {
         onBuyRecipeBook={handleBuyRecipeBook}
         onBuyTreat={handleBuyTreat}
         onBuySeed={handleBuySeed}
+        onBuyGardeningKit={handleBuyGardeningKit}
+        onBuyFishingKit={handleBuyFishingKit}
+        onPlantStarterSeed={handlePlantStarterSeed}
         onBuyAccessory={handleBuyAccessory}
         onEquipAccessory={handleEquipAccessory}
         onBuyEspresso={handleBuyEspresso}
-        onBuyToolkit={handleBuyToolkit}
         onRedeemHappinessReward={handleRedeemHappinessReward}
       />
 
@@ -7282,7 +7592,6 @@ export default function App() {
         inventory={fridgeInventory}
         pantry={pantry}
         coins={coins}
-        toolkits={toolkits}
         petName={hudStats.name}
         hunger={hudStats.hunger}
         onClose={() => setFridgeModalId(null)}
@@ -7293,7 +7602,10 @@ export default function App() {
           setShopOpen(true);
         }}
         onCallTechnician={handleCallTechnician}
-        onRepairWithToolkit={handleRepairWithToolkit}
+        onOpenRepairMinigame={(id) => {
+          setFridgeModalId(null);
+          handleOpenRepairMinigame(id);
+        }}
       />
 
       <CookingMinigameModal
@@ -7302,7 +7614,6 @@ export default function App() {
         petName={hudStats.name}
         energy={hudStats.energy}
         coins={coins}
-        toolkits={toolkits}
         utilitiesCut={houseBillState.powerWaterCut}
         cookingLevel={cookingLevel}
         knownRecipes={knownRecipes}
@@ -7322,7 +7633,25 @@ export default function App() {
           setShopOpen(true);
         }}
         onCallTechnician={handleCallTechnician}
-        onRepairWithToolkit={handleRepairWithToolkit}
+        onOpenRepairMinigame={(id) => {
+          setActiveCookingSession(null);
+          setCookingStoveId(null);
+          handleOpenRepairMinigame(id);
+        }}
+      />
+
+      <RepairModal
+        isOpen={repairModal.open && Boolean(activeRepairFurniture)}
+        furniture={activeRepairFurniture}
+        coins={coins}
+        petName={hudStats.name}
+        initialMode={repairModal.initialMode}
+        onClose={() =>
+          setRepairModal({ open: false, furnitureId: null, initialMode: 'choice' })
+        }
+        onCallTechnician={handleCallTechnician}
+        onRepairMinigameSuccess={handleRepairMinigameSuccess}
+        onRepairMinigameFail={handleRepairMinigameFail}
       />
 
       <LakeActionModal
@@ -7330,11 +7659,17 @@ export default function App() {
         petName={hudStats.name}
         energy={hudStats.energy}
         pescaLevel={pescaLevel}
+        hasFishingKit={hasFishingKit}
         hasProRod={hasProRod}
         lakeCooldownMs={Math.max(0, lakeCooldownEndTime - Date.now())}
         onClose={() => setLakeActionOpen(false)}
         onChooseSwim={handleLakeSwim}
         onChooseFish={() => startLakeFishing({ x: 1142.5, y: 262.5 })}
+        onOpenFishingShop={() => {
+          setLakeActionOpen(false);
+          setShopInitialTab('minigames');
+          setShopOpen(true);
+        }}
       />
 
       <MailboxModal
@@ -7366,6 +7701,7 @@ export default function App() {
         hasFoodInFridge={hasFoodInFridge}
         hasComputer={hasComputer}
         quickGigCharges={quickGigCharges}
+        quickGigHourlyCap={quickGigHourlyCap}
         onSelectGig={handleSelectWorkGig}
         onStartQuickGig={handleStartQuickGig}
         onAbandonWorkEarly={handleAbandonWorkEarly}
@@ -7377,6 +7713,7 @@ export default function App() {
         petName={hudStats.name}
         appearance={petRef.current.appearance}
         careerLevel={hudStats.careerLevel as 1 | 2 | 3 | 4 | 5}
+        hourlyRemainingCoins={quickGigHourlyCap.remainingCoins}
         onClose={() => setQuickGigOpen(false)}
         onComplete={handleQuickGigComplete}
       />

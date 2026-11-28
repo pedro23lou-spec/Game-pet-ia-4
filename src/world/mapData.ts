@@ -77,7 +77,7 @@ export const FURNITURE_CATALOG: Record<FurnitureType, FurnitureCatalogItem> = {
     type: 'computer',
     name: 'Computador de Mesa',
     shortName: 'Computador',
-    description: 'Libera o Bico Freelance Digital (35–50🪙), pesquisas na internet, jogos e evolução Nerd.',
+    description: 'Libera o Bico Freelance Digital (30–40🪙), pesquisas na internet, jogos e evolução Nerd.',
     radius: 28,
     price: 130,
     sellPrice: 65,
@@ -294,6 +294,15 @@ export const FURNITURE_CATALOG: Record<FurnitureType, FurnitureCatalogItem> = {
     price: 220,
     sellPrice: 110,
   },
+  tv: {
+    type: 'tv',
+    name: 'TV da Sala',
+    shortName: 'TV',
+    description: 'Televisão aconchegante para a sala! Relaxa o pet (+Energia Mental) e espanta o tédio.',
+    radius: 22,
+    price: 190,
+    sellPrice: 95,
+  },
 };
 
 export interface AccessoryCatalogItem {
@@ -356,7 +365,8 @@ export function isIndoorOnlyFurniture(type: FurnitureType): boolean {
   return (
     type === 'arcade_cabinet' ||
     type === 'acoustic_guitar' ||
-    type === 'nightstand_lamp'
+    type === 'nightstand_lamp' ||
+    type === 'tv'
   );
 }
 

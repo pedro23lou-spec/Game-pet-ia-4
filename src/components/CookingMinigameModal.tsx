@@ -24,7 +24,6 @@ interface CookingMinigameModalProps {
   petName: string;
   energy: number;
   coins: number;
-  toolkits: number;
   utilitiesCut: boolean;
   cookingLevel: 1 | 2 | 3 | 4 | 5;
   knownRecipes: RecipeId[];
@@ -44,7 +43,7 @@ interface CookingMinigameModalProps {
   }) => void;
   onOpenRecipesShop: () => void;
   onCallTechnician: (furnitureId: string) => void;
-  onRepairWithToolkit: (furnitureId: string) => void;
+  onOpenRepairMinigame: (furnitureId: string) => void;
 }
 
 const TOTAL_STAGES = 3;
@@ -55,7 +54,6 @@ export const CookingMinigameModal: React.FC<CookingMinigameModalProps> = ({
   petName,
   energy,
   coins,
-  toolkits,
   utilitiesCut,
   cookingLevel,
   knownRecipes,
@@ -67,7 +65,7 @@ export const CookingMinigameModal: React.FC<CookingMinigameModalProps> = ({
   onFinishCookingGame,
   onOpenRecipesShop,
   onCallTechnician,
-  onRepairWithToolkit,
+  onOpenRepairMinigame,
 }) => {
   const [stageIndex, setStageIndex] = useState(0);
   const [stageResults, setStageResults] = useState<Array<boolean | null>>([null, null, null]);
@@ -359,16 +357,18 @@ export const CookingMinigameModal: React.FC<CookingMinigameModalProps> = ({
                     onClick={() => onCallTechnician(stove.id)}
                     className="px-3 py-1.5 rounded-xl bg-rose-700 text-white text-xs font-semibold hover:bg-rose-800 disabled:opacity-45 cursor-pointer"
                   >
-                    Técnico ({TECHNICIAN_REPAIR_COST}🪙)
+                    👷 Chamar Técnico ({TECHNICIAN_REPAIR_COST}🪙)
                   </button>
                   <button
                     type="button"
-                    disabled={toolkits <= 0}
-                    onClick={() => onRepairWithToolkit(stove.id)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#2B2520] text-white text-xs font-semibold hover:bg-[#3E352D] disabled:opacity-45 cursor-pointer"
+                    onClick={() => {
+                      onClose();
+                      onOpenRepairMinigame(stove.id);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
                   >
                     <Wrench className="w-3.5 h-3.5" />
-                    Kit ({toolkits})
+                    Consertar Sozinho (+XP)
                   </button>
                 </div>
               </div>

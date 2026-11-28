@@ -41,7 +41,6 @@ import {
 } from '../world/mapData';
 import {
   isBlockedByUtilityCut,
-  isBreakableFurniture,
   TECHNICIAN_REPAIR_COST,
 } from '../services/lifeSystems';
 import type { ShopTab } from './ShopModal';
@@ -76,19 +75,18 @@ interface InventoryBarProps {
   selectedFurniture: PlacedFurniture | null;
   onStartMoveFurniture: (id: string) => void;
   fridgeTotalCount: number;
-  toolkits: number;
   utilitiesCut: boolean;
   hasUnpaidBill: boolean;
   onOpenFridge: (id: string) => void;
   onOpenCooking: (id: string) => void;
-  onMaintainFurniture: (id: string) => void;
   onCallTechnician: (id: string) => void;
-  onRepairWithToolkit: (id: string) => void;
+  onOpenRepairMinigame: (id: string) => void;
   onOpenMailbox: () => void;
   onOpenDiary: (id: string) => void;
   onOpenCollabPaint: () => void;
   onEncourageSoloPaint: () => void;
   onSuggestPcResearch: (id: string) => void;
+  onWatchTv: (id: string) => void;
   onOpenPenaltyGame: () => void;
   onOpenFishingGame: (id: string) => void;
   onOpenBasketballGame: (id: string) => void;
@@ -139,19 +137,18 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
   selectedFurniture,
   onStartMoveFurniture,
   fridgeTotalCount,
-  toolkits,
   utilitiesCut,
   hasUnpaidBill,
   onOpenFridge,
   onOpenCooking,
-  onMaintainFurniture,
   onCallTechnician,
-  onRepairWithToolkit,
+  onOpenRepairMinigame,
   onOpenMailbox,
   onOpenDiary,
   onOpenCollabPaint,
   onEncourageSoloPaint,
   onSuggestPcResearch,
+  onWatchTv,
   onOpenPenaltyGame,
   onOpenFishingGame,
   onOpenBasketballGame,
@@ -297,16 +294,15 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
                     onClick={() => onCallTechnician(selectedFurniture.id)}
                     className="px-2.5 py-1 rounded-lg bg-rose-700 text-white hover:bg-rose-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap font-semibold tabular-nums"
                   >
-                    🔧 Técnico ({TECHNICIAN_REPAIR_COST}🪙)
+                    👷 Técnico ({TECHNICIAN_REPAIR_COST}🪙)
                   </button>
                   <button
                     type="button"
-                    disabled={toolkits <= 0}
-                    onClick={() => onRepairWithToolkit(selectedFurniture.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#2B2520] text-white hover:bg-[#3E352D] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap font-semibold tabular-nums"
+                    onClick={() => onOpenRepairMinigame(selectedFurniture.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 transition-colors cursor-pointer whitespace-nowrap font-semibold"
                   >
                     <Wrench className="w-3.5 h-3.5" />
-                    Kit Ferramentas (x{toolkits})
+                    Consertar Sozinho (+XP)
                   </button>
                 </>
               )}
@@ -368,6 +364,17 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
                   {powerCutBlocked
                     ? '🔌 Sem Luz/Água'
                     : '💻 Sugerir pesquisar no PC (1 ⚡)'}
+                </button>
+              )}
+
+              {selectedFurniture.type === 'tv' && !isBroken && (
+                <button
+                  type="button"
+                  disabled={powerCutBlocked}
+                  onClick={() => onWatchTv(selectedFurniture.id)}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-700 text-white hover:bg-indigo-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap font-semibold"
+                >
+                  {powerCutBlocked ? '🔌 Sem Luz/Água' : '📺 Assistir TV (+Mental)'}
                 </button>
               )}
 
@@ -472,18 +479,6 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
                     </button>
                   )}
                 </>
-              )}
-
-              {!isBroken && isBreakableFurniture(selectedFurniture.type) && (
-                <button
-                  type="button"
-                  onClick={() => onMaintainFurniture(selectedFurniture.id)}
-                  title="Ajusta o aparelho, reduz desgaste e dá +10 XP Mecânica (-8% Energia)"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-700 text-white hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap font-semibold"
-                >
-                  <Wrench className="w-3.5 h-3.5" />
-                  <span>Calibrar (+10 XP)</span>
-                </button>
               )}
 
               <button
@@ -636,20 +631,20 @@ export const InventoryBar: React.FC<InventoryBarProps> = ({
               <div
                 role="status"
                 aria-live="polite"
-                className={`pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2.5 z-30 w-44 sm:w-52 max-w-[60vw] transition-all duration-300 ${
+                className={`pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2.5 z-30 w-max min-w-[150px] max-w-[min(280px,84vw)] h-auto transition-all duration-300 ${
                   hudBubble.visible
                     ? 'opacity-100 translate-y-0'
                     : 'opacity-0 translate-y-1'
                 }`}
               >
                 <div
-                  className={`relative rounded-xl px-2.5 py-1.5 border shadow-[0_8px_20px_rgba(32,24,16,0.22)] text-center ${
+                  className={`relative h-auto rounded-xl px-3 py-2 border shadow-[0_8px_20px_rgba(32,24,16,0.22)] text-center ${
                     hudBubble.kind === 'thought'
                       ? 'bg-[#FFFDF9]/98 border-[#D6CBB8]'
                       : 'bg-[#FFFDF9] border-[#D6C3A5]'
                   }`}
                 >
-                  <p className="text-[11px] leading-snug font-semibold text-[#2B2520] line-clamp-2 break-words">
+                  <p className="text-[11px] sm:text-xs font-semibold text-[#2B2520] h-auto whitespace-normal break-words leading-snug">
                     {hudBubble.text}
                   </p>
                   <span

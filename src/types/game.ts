@@ -28,7 +28,8 @@ export type FurnitureType =
   | 'arcade_cabinet'
   | 'acoustic_guitar'
   | 'bed_comfy'
-  | 'nightstand_lamp';
+  | 'nightstand_lamp'
+  | 'tv';
 
 export type TimeOfDay = 'day' | 'dusk' | 'night';
 
@@ -246,8 +247,10 @@ export interface PlacedFurniture {
   noveltyBoost?: number;
   /** True for initial free house furniture */
   isStarter?: boolean;
-  /** Accumulated usage count for breakable appliances/fixtures */
+  /** Accumulated usage count (legacy save compatibility) */
   wearCount?: number;
+  /** Hidden 0..100 wear damage accumulated per use; breaks at 100 */
+  damage?: number;
   /** True when the appliance/fixture is broken and needs repair */
   isBroken?: boolean;
 }

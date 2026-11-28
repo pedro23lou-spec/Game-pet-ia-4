@@ -11,6 +11,7 @@ interface QuickGigMinigameModalProps {
   petName: string;
   appearance: PetAppearance;
   careerLevel: 1 | 2 | 3 | 4 | 5;
+  hourlyRemainingCoins?: number;
   onClose: () => void;
   onComplete: (result: {
     gigId: QuickGigId;
@@ -117,16 +118,12 @@ export function computeQuickGigCoins(
 ): number {
   const levelBonus = Math.min(3, careerLevel - 1);
   if (gigId === 'digital_freelance') {
-    const perf = Math.min(13, scoreCount * 2);
-    return Math.min(50, Math.max(35, 35 + levelBonus + perf));
+    const perf = Math.min(8, scoreCount);
+    return Math.min(40, Math.max(30, 30 + levelBonus + perf));
   }
-  if (gigId === 'neighborhood_clean') {
-    const perf = Math.min(8, Math.floor(scoreCount / 2));
-    return Math.min(32, Math.max(22, 22 + levelBonus + perf));
-  }
-  // express_sort: 20–30 coins
+  // express_sort & neighborhood_clean: 15–25 coins
   const perf = Math.min(8, Math.floor(scoreCount / 2));
-  return Math.min(30, Math.max(20, 20 + levelBonus + perf));
+  return Math.min(25, Math.max(15, 15 + levelBonus + perf));
 }
 
 function getGigMeta(gigId: QuickGigId, petName: string) {
@@ -138,7 +135,7 @@ function getGigMeta(gigId: QuickGigId, petName: string) {
       howToPlay:
         'Folhas secas, latinhas e manchinhas vão aparecer pela calçada. Toque ou clique em cada sujeira para varrer bem rápido!',
       howToWin:
-        'Limpe o máximo de sujeiras em 15 segundos para ganhar 22–32 moedas, +12 XP de Mecânica e +6% de Higiene!',
+        'Limpe o máximo de sujeiras em 15 segundos para ganhar 15–25 moedas, +12 XP de Mecânica e +6% de Higiene!',
       unitLabel: 'Limpos',
       xpEarned: 10,
       xpSummary: '+10 XP Prof. · +12 XP Mecânica · +6% Higiene',
@@ -153,7 +150,7 @@ function getGigMeta(gigId: QuickGigId, petName: string) {
       howToPlay:
         'Cada tarefa mostra uma sequência de 3 teclas (A, S, D ou F). Toque nos botões do terminal (ou digite no teclado) na ordem exata!',
       howToWin:
-        'Complete o máximo de códigos em 15 segundos para ganhar 35–50 moedas, +12 XP Lógica/Criatividade e +3 Nerd!',
+        'Complete o máximo de códigos em 15 segundos para ganhar 30–40 moedas, +12 XP Lógica/Criatividade e +3 Nerd!',
       unitLabel: 'Commits',
       xpEarned: 14,
       xpSummary: '+14 XP Prof. · +12 XP Lógica/Criat. · +3 Nerd',
@@ -167,7 +164,7 @@ function getGigMeta(gigId: QuickGigId, petName: string) {
     howToPlay:
       'Pacotes numerados de 1 a 4 aparecem no balcão. Toque neles (ou aperte as teclas 1, 2, 3, 4) na sequência crescente.',
     howToWin:
-      'Despache o máximo de lotes em 15 segundos para faturar 20–30 moedas e +10 XP Profissional!',
+      'Despache o máximo de lotes em 15 segundos para faturar 15–25 moedas e +10 XP Profissional!',
     unitLabel: 'Pacotes',
     xpEarned: 10,
     xpSummary: '+10 XP Profissional',
@@ -181,6 +178,7 @@ export const QuickGigMinigameModal: React.FC<QuickGigMinigameModalProps> = ({
   petName,
   appearance,
   careerLevel,
+  hourlyRemainingCoins,
   onClose,
   onComplete,
 }) => {
@@ -630,6 +628,11 @@ export const QuickGigMinigameModal: React.FC<QuickGigMinigameModalProps> = ({
   const meta = getGigMeta(gigId, petName);
   const HeaderIcon = meta.Icon;
   const estimatedCoins = computeQuickGigCoins(gigId, careerLevel, scoreCount);
+  const finalCoins =
+    typeof hourlyRemainingCoins === 'number'
+      ? Math.min(estimatedCoins, Math.max(0, hourlyRemainingCoins))
+      : estimatedCoins;
+  const cappedByHourlyLimit = finalCoins < estimatedCoins;
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const st = stateRef.current;
@@ -751,7 +754,7 @@ export const QuickGigMinigameModal: React.FC<QuickGigMinigameModalProps> = ({
                 <div className="bg-white border border-[#E5DDD0] rounded-xl px-3 py-2 flex items-center justify-between">
                   <span className="text-[#6C6054]">Prêmio</span>
                   <span className="font-bold text-amber-700 tabular-nums">
-                    +{estimatedCoins}🪙
+                    +{finalCoins}🪙
                   </span>
                 </div>
               </div>
@@ -822,10 +825,15 @@ export const QuickGigMinigameModal: React.FC<QuickGigMinigameModalProps> = ({
                       <p className="text-xs text-emerald-800">
                         {scoreCount} {meta.unitLabel.toLowerCase()} · Carreira Nv. {careerLevel}
                       </p>
+                      {cappedByHourlyLimit && (
+                        <p className="text-[11px] font-semibold text-amber-800 mt-0.5">
+                          Teto de 180🪙/h atingido — bônus de XP mantido!
+                        </p>
+                      )}
                     </div>
                     <div className="text-right tabular-nums text-xs font-bold space-y-0.5">
                       <div className="inline-flex items-center gap-1 text-amber-700">
-                        <Coins className="w-3.5 h-3.5" />+{estimatedCoins} moedas
+                        <Coins className="w-3.5 h-3.5" />+{finalCoins} moedas
                       </div>
                       <div className="flex items-center justify-end gap-1 text-emerald-700">
                         <Sparkles className="w-3.5 h-3.5" />
@@ -839,13 +847,13 @@ export const QuickGigMinigameModal: React.FC<QuickGigMinigameModalProps> = ({
                       onComplete({
                         gigId,
                         scoreCount,
-                        coinsEarned: estimatedCoins,
+                        coinsEarned: finalCoins,
                         xpEarned: meta.xpEarned,
                       })
                     }
                     className="w-full py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 transition-colors cursor-pointer"
                   >
-                    Receber +{estimatedCoins} moedas e Bônus
+                    Receber +{finalCoins} moedas e Bônus
                   </button>
                 </div>
               )}

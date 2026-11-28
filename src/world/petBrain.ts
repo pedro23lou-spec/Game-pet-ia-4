@@ -207,7 +207,7 @@ export function sendPetToWork(
     pushPetMemory(pet, `Fui trabalhar na cidade como ${gig.title}.`);
   }
   pet.bubbleKind = 'speech';
-  pet.bubbleTimer = 4.2;
+  pet.bubbleTimer = pet.bubbleText.length > 50 ? 5.8 : 4.2;
 
   pet.energy = Math.max(5, pet.energy - gig.energyCost);
   pet.mentalEnergy = Math.max(5, pet.mentalEnergy - gig.mentalCost);
@@ -348,7 +348,10 @@ function setBubble(
 ): void {
   pet.bubbleText = text;
   pet.bubbleKind = kind;
-  pet.bubbleTimer = duration;
+  pet.bubbleTimer =
+    text.length > 50
+      ? Math.max(duration, Math.min(7.0, 5.0 + (text.length - 50) * 0.03))
+      : duration;
 }
 
 export function stepPetSimulation(
@@ -467,7 +470,7 @@ export function stepPetSimulation(
     return;
   }
 
-  // Need rates (Aço Inoxidável reduces hunger and hygiene decay by 25%)
+  // Need rates (Toque Cuidadoso reduces hunger and hygiene decay by 25%)
   if (pet.state !== 'EATING') {
     pet.hunger = Math.max(0, pet.hunger - 0.6 * stainlessFactor * dt);
   }
@@ -1035,6 +1038,26 @@ export function stepPetSimulation(
             setBubble(pet, '🔍', 'icon', 5.2);
             callbacks.onStartDiscovery({ ...pet });
           }
+        } else if (target.type === 'tv') {
+          if (target.isBroken || utilitiesCut) {
+            pet.state = 'WANDERING';
+            pet.targetFurnitureId = null;
+            pet.stateTimer = 1.5;
+            setBubble(
+              pet,
+              target.isBroken ? 'A TV quebrou!' : 'Sem energia para assistir TV!',
+              'speech',
+              3.2
+            );
+            return;
+          }
+          recordActivityUse(pet, 'computer', target);
+          callbacks.onFurnitureUsed?.(target.id);
+          pet.activeComputerActivity = 'videos';
+          pet.state = 'BROWSING';
+          pet.stateTimer = 4.8;
+          pet.boredom = Math.max(0, pet.boredom - 28);
+          setBubble(pet, '📺', 'icon', 4.8);
         } else if (target.type === 'diary') {
           recordActivityUse(pet, 'diary', target);
           pet.state = 'WRITING_DIARY';
@@ -1328,6 +1351,31 @@ export function stepPetSimulation(
             gamerBonus +
             novelty * 145,
           thought: novelty > 0.45 ? 'PC novo!! Quero testar tudo!' : 'Vou dar uma olhada no PC!',
+          isNovel: novelty > 0.45,
+        });
+      }
+
+      const tv = findClosestFurniture(
+        pet,
+        furniture,
+        (f) => f.type === 'tv' && !f.isBroken && !utilitiesCut
+      );
+      if (
+        tv &&
+        pet.computerCooldown <= 0 &&
+        (pet.boredom > 22 || pet.mentalEnergy < 65 || (tv.noveltyBoost ?? 0) > 0.45)
+      ) {
+        const novelty = tv.noveltyBoost ?? 0;
+        candidates.push({
+          key: 'computer',
+          item: tv,
+          score:
+            18 +
+            (isRaining ? 16 : 0) +
+            pet.traits.preguicoso * 0.65 +
+            pet.boredom * 0.35 +
+            novelty * 135,
+          thought: novelty > 0.45 ? 'TV nova!! Vou assistir!' : 'Vou ver um programa na TV!',
           isNovel: novelty > 0.45,
         });
       }

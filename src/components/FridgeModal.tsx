@@ -20,14 +20,13 @@ interface FridgeModalProps {
   inventory: FridgeInventory;
   pantry: PantryInventory;
   coins: number;
-  toolkits: number;
   petName: string;
   hunger: number;
   onClose: () => void;
   onServeFood: (foodId: FoodItemId, fridgeId: string) => void;
   onOpenFoodShop: () => void;
   onCallTechnician: (furnitureId: string) => void;
-  onRepairWithToolkit: (furnitureId: string) => void;
+  onOpenRepairMinigame: (furnitureId: string) => void;
 }
 
 export const FridgeModal: React.FC<FridgeModalProps> = ({
@@ -36,14 +35,13 @@ export const FridgeModal: React.FC<FridgeModalProps> = ({
   inventory,
   pantry,
   coins,
-  toolkits,
   petName,
   hunger,
   onClose,
   onServeFood,
   onOpenFoodShop,
   onCallTechnician,
-  onRepairWithToolkit,
+  onOpenRepairMinigame,
 }) => {
   if (!isOpen || !fridge) return null;
 
@@ -130,16 +128,18 @@ export const FridgeModal: React.FC<FridgeModalProps> = ({
                   onClick={() => onCallTechnician(fridge.id)}
                   className="px-3 py-1.5 rounded-xl bg-rose-700 text-white text-xs font-semibold hover:bg-rose-800 disabled:opacity-45 cursor-pointer"
                 >
-                  Técnico ({TECHNICIAN_REPAIR_COST}🪙)
+                  👷 Chamar Técnico ({TECHNICIAN_REPAIR_COST}🪙)
                 </button>
                 <button
                   type="button"
-                  disabled={toolkits <= 0}
-                  onClick={() => onRepairWithToolkit(fridge.id)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#2B2520] text-white text-xs font-semibold hover:bg-[#3E352D] disabled:opacity-45 cursor-pointer"
+                  onClick={() => {
+                    onClose();
+                    onOpenRepairMinigame(fridge.id);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
                 >
                   <Wrench className="w-3.5 h-3.5" />
-                  Kit ({toolkits})
+                  Consertar Sozinho (+XP)
                 </button>
               </div>
             </div>
